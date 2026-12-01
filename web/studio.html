@@ -383,7 +383,7 @@ $('build').onclick=async()=>{ const b=$('build'); b.disabled=true; const t0=Date
     if(!r.ok||!m.parts||!m.parts.length){ status('build failed - '+((m.build_notes||[]).map(n=>n[2]).join('; ')||m.error||r.status),true); }
     else{ const bad=m.parts.filter(p=>!p.watertight||p.bodies!==1).length; status(`built ${m.parts.length} pieces in ${m.build_seconds} s${bad?` - ${bad} not watertight`:''}`,!!bad);
       S.built=m.key;                                                                     // this STL + the 3D embed now belong to this exact animal; an edit drops them (invalidateBuild)
-      $('links').innerHTML=`<a href="/api/stl/${m.key}">download STL (all pieces, print mm)</a>`;
+      $('links').innerHTML=`<a href="/api/stl/${m.key}">download STL (all pieces, print mm)</a> - <a href="/api/coupon/${m.key}" title="the head joint and the first body joint as built, cut to a strip: print it first to see that the joints move">test coupon</a>`;
       try{ status('drawing blueprint…',true); S._sheetReq={P, joint:'isopod', cmap:'none', head:headArg(), body:S.spec}; const sj=await drawSheet(); if(sj&&sj.url){ showSheet(sj.url); status(`built - ${m.parts.length} pieces - blueprint ready`,false); } else status('built - blueprint failed',true); }catch(_){ status('built - blueprint failed',true); } }
   }catch(e){ clearInterval(tick); status('build failed - '+e,true); } b.disabled=false; };
 function showSheet(url){ $('sheetwait').style.display='none'; $('sheetimg').src=url+(url.indexOf('?')>=0?'&':'?')+'t='+Date.now(); setView('blue'); $('sheetwrap').style.display='flex'; }   // Build shows the blueprint over the drawing; "← editor" returns to editing

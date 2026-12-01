@@ -42,8 +42,8 @@ def _build_sig(*names):
     return h.hexdigest()[:8]
 BUILD_SIG = _build_sig("assemble.py", "joints/pin.py", "joints/flexi.py", "joints/ball.py", "printfill.py", "anatomy/head.py", "anatomy/thorax.py", "anatomy/tail.py", "anatomy/common.py", "mesh.py", "fields.py")
 # the isopod model is a separate builder (isopod_model/); its own source hash keys its cache half
-ISOPOD_SIG = _build_sig("isopod_model/body.py", "isopod_model/rows.py", "isopod_model/crescent_head.py", "anatomy/head_crescent.py", "joints/ball.py", "mesh.py", "fields.py")
-SHAPED_SIG = _build_sig("isopod_model/body.py", "isopod_model/rows.py", "isopod_model/shaped_head.py", "isopod_model/head_styles.py", "anatomy/head_crescent.py", "joints/ball.py", "mesh.py", "fields.py")
+ISOPOD_SIG = _build_sig("isopod_model/body.py", "isopod_model/clearance.py", "isopod_model/rows.py", "isopod_model/crescent_head.py", "anatomy/head_crescent.py", "joints/ball.py", "mesh.py", "fields.py")
+SHAPED_SIG = _build_sig("isopod_model/body.py", "isopod_model/clearance.py", "isopod_model/rows.py", "isopod_model/shaped_head.py", "isopod_model/head_styles.py", "anatomy/head_crescent.py", "joints/ball.py", "mesh.py", "fields.py")
 def _isopod_body():
     """Import isopod_model/body.py (its intra-package `import crescent_head` needs isopod_model on sys.path)."""
     d = os.path.join(ROOT, "isopod_model")
@@ -137,6 +137,18 @@ def _build_isopod(P, folder, head=None, body_spec=None, preview=False):
     ri = getattr(IBODY, "ROWS_INFO", {}) or {}
     names = ["head"] + [f"seg{i}" for i in range(len(pieces) - 2)] + ["tail"]
     pivots = [[float(y / s), float(z / s)] for (y, z) in PV]    # per-joint pivot (y, z) in print mm, for the viewer's pose
+    opened = None
+    if not preview:                                             # 27 Nov 2026: no two pieces closer than the joint's own gap (isopod_model/clearance.py)
+        try:
+            import clearance as CL
+            pieces, opened = CL.open_tight(pieces, names, IBODY.ISO_CLEAR * float(K.get("kit", 1.0)))
+        except Exception as ex: opened = dict(error=str(ex)[:160])
+    catch = None
+    if not preview and len(pieces) > 1:                         # 27 Nov 2026: how much lip holds each joint (clearance.catches)
+        try:
+            import clearance as CL
+            catch = CL.catches(pieces, pivots, float(K.get("kit", 1.0)))
+        except Exception as ex: catch = None; print("[catch] not measured:", str(ex)[:160], flush=True)
     out = []
     for name, m in zip(names, pieces):
         if not preview: m.export(os.path.join(folder, f"{name}.glb"))           # the viewer reads the STL; the GLB is for downloads
@@ -160,8 +172,9 @@ def _build_isopod(P, folder, head=None, body_spec=None, preview=False):
     touching = [dict(a=names[k], b=names[j], mm3=round(v / s ** 3, 3)) for k, j, v in CHECK.contacts(parts, [(y, z) for y, z in PV], 0.0)]
     dropped = {names[k]: round(v / s ** 3, 3) for k, v in getattr(IBODY, "LAST_DROPPED", {}).items() if v > 0}
     cut = {k: v for k, v in dropped.items() if v > 20.0}                  # more than debris: the clearances severed anatomy (parts overlapped)
-    checks = dict(print_valid=all(p["watertight"] and p["bodies"] == 1 for p in out) and not touching and not cut,
-                  notes=_size_notes(pieces, kit, ri) + [f"{t['a']} and {t['b']} touch at rest: {t['mm3']} mm3" for t in touching]
+    gap_min = (opened or {}).get("min_gap"); gap_ok = gap_min is None or gap_min >= 0.85 * IBODY.ISO_CLEAR * kit   # the ball swept by an icosphere: 0.95 of the gap is the cut's floor
+    checks = dict(print_valid=all(p["watertight"] and p["bodies"] == 1 for p in out) and not touching and not cut and gap_ok, min_gap_mm=gap_min, catch=catch,
+                  notes=_size_notes(pieces, kit, ri) + _gap_notes(opened, IBODY.ISO_CLEAR * kit) + (__import__("clearance").catch_notes(catch, names) if catch else []) + [f"{t['a']} and {t['b']} touch at rest: {t['mm3']} mm3" for t in touching]
                         + [f"free {n}" for n in (getattr(IBODY, "ROWS_INFO", {}) or {}).get("free_notes", [])]
                         + [f"spine audit: {n}" for n in getattr(IBODY, "LAST_AUDIT", [])]
                         + [f"{names[k]}: {v / s ** 3:.1f} mm3 below the bed cut off" for k, v in getattr(IBODY, "LAST_BED_CUT", {}).items() if v / s ** 3 > 0.05]
@@ -383,6 +396,21 @@ def _size_notes(pieces, kit, ri):
     IB = _isopod_body(); W, L, H = trimesh.util.concatenate(pieces).extents
     out = [f"print {L:.0f} x {W:.0f} x {H:.0f} mm, one print-in-place piece; joints {kit:.2f} x the isopod's (ball {IB.ISO_BALL_D * kit:.1f} mm, clearance {IB.ISO_CLEAR * kit:.2f} mm)"]
     if ri.get("kit_floor") and max(W, L) > IB.HAND_MM * (1 + IB.SIZE_TOL): out.append(f"held at the smallest joints ({IB.KIT_MIN:.2f} x the isopod's): at {IB.HAND_MM:.0f} mm they would be smaller")
+    lv = ri.get("levelled")                                     # 27 Nov 2026: what the build did for joints of KIT_SAFE (body.joint_plan)
+    if lv: out.append(f"segment lengths evened out for joints of {IB.KIT_SAFE:.2f} x the isopod's: {min(lv['before']):.1f}-{max(lv['before']):.1f} mm drawn, {min(lv['after']):.1f}-{max(lv['after']):.1f} mm built (model mm; their sum and count kept)")
+    if float(ri.get("hand_mm") or IB.HAND_MM) > IB.HAND_MM + 0.5: out.append(f"printed at {max(W, L):.0f} mm, not {IB.HAND_MM:.0f}: its segments are too short for joints of {IB.KIT_SAFE:.2f} x the isopod's at hand size")
+    if ri.get("kit_short"): out.append(f"JOINTS MAY PRINT STUCK: {kit:.2f} x the isopod's is below the size that has printed loose ({IB.KIT_SAFE:.2f}); fewer or longer segments, or a larger print, would raise it")
+    return out
+
+
+def _gap_notes(opened, gap):
+    """27 Nov 2026: what the clearance pass found and did, as notes on the manifest."""
+    if not opened: return []
+    if opened.get("error"): return [f"clearance pass failed: {opened['error']}"]
+    out = [(f"{p['a']} and {p['b']} were {p['was']:.2f} mm apart: {p['gave']} cut back {p['removed_mm3']:g} mm3, now {p['now']:.2f} mm" if p.get("gave")
+            else f"{p['a']} and {p['b']} are {p['was']:.2f} mm apart and could not be opened") for p in opened.get("pairs", [])]
+    if opened.get("skipped"): out.append("clearance not checked on: " + ", ".join(opened["skipped"]))
+    if opened.get("min_gap") is not None: out.append(f"smallest gap between any two pieces: {opened['min_gap']:.2f} mm (the joint's own clearance is {gap:.2f} mm)")
     return out
 
 def BALL_SCALE(P):
@@ -1087,6 +1115,25 @@ def api_stl(key):
             return jsonify(error="export failed its size check (non-finite or > 800 mm); rebuild this animal"), 500
         tmp = out + ".part"; whole.export(tmp, file_type="stl"); os.replace(tmp, out)   # never serve a half-written file
     return send_file(out, as_attachment=True, download_name=f"trilobite_{key}.stl")
+
+@app.get("/api/coupon/<key>")
+def api_coupon(key):
+    """27 Nov 2026: a test strip of a built isopod-model animal -- the rear of its head, its first segment and its second, cut
+    to the joint kit's width (isopod_model/coupon.py), in print mm. The same balls, sockets, lips and gaps as the whole
+    print, in a fraction of the time: print it first, and if its two joints move the animal's will."""
+    folder = os.path.join(CACHE, key) if _CACHE_KEY.fullmatch(key) else None
+    if not folder or not os.path.exists(os.path.join(folder, "manifest.json")): return jsonify(error="build it first"), 404
+    man = json.load(open(os.path.join(folder, "manifest.json")))
+    if man.get("joint") != "isopod" or key.endswith("-preview") or not man.get("kinematics", {}).get("pivots"): return jsonify(error="a coupon is cut from a finished isopod-model build"), 400
+    flat = os.path.join(folder, "coupon.stl")
+    if not os.path.exists(flat):
+        import trimesh, coupon as CP
+        parts = [p for p in man["parts"] if "error" not in p][:3]
+        try: cut = CP.coupon([trimesh.load(os.path.join(folder, p["name"] + ".stl")) for p in parts], man["kinematics"]["pivots"], float(man["kinematics"].get("kit", 1.0)))
+        except ValueError as ex: return jsonify(error=str(ex)), 400
+        tmp = flat + ".part"; trimesh.util.concatenate(cut).export(tmp, file_type="stl"); os.replace(tmp, flat)
+    return send_file(flat, as_attachment=True, download_name=f"trilobite_{key[:10]}_coupon.stl")
+
 
 _CACHE_KEY = re.compile(r"[0-9a-f]{10}(-[A-Za-z0-9.]+)*")
 @app.get("/files/<key>/<path:name>")

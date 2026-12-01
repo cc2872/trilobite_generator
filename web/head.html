@@ -187,7 +187,7 @@ $('build').onclick=async()=>{ const b=$('build'); b.disabled=true; const t0=Date
     if(!r.ok||!m.parts||!m.parts.length){ status('build failed - '+((m.build_notes||[]).map(n=>n[2]).join('; ')||r.status),true); }
     else{ const bad=m.parts.filter(p=>!p.watertight||p.bodies!==1).length;
       status(`built ${m.parts.length} pieces in ${m.build_seconds} s${bad?` - ${bad} not a single watertight body`:''}`,!!bad);
-      $('links').innerHTML=`<a href="/api/stl/${m.key}">download STL (all pieces, print mm)</a><br>`+m.parts.map(p=>`<a href="${p.stl}">${p.name}</a>`).join(' - '); }
+      $('links').innerHTML=`<a href="/api/stl/${m.key}">download STL (all pieces, print mm)</a> - <a href="/api/coupon/${m.key}" title="the head joint and the first body joint as built, cut to a strip: print it first to see that the joints move">test coupon</a><br>`+m.parts.map(p=>`<a href="${p.stl}">${p.name}</a>`).join(' - '); }
   }catch(e){ clearInterval(tick); status('build failed - '+e,true); }
   b.disabled=false; };
 

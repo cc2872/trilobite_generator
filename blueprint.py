@@ -801,6 +801,7 @@ def isopod_sheet(parts, P, info, path, title="ISOPOD TRILOBITE", cmap="none", li
              "PRINT CHECKS",
              f" valid     {'✓' if valid else ('✗' if valid is not None else '— (not checked)')}",
              f" contacts  {('none at rest' if not touching else ', '.join('%s–%s %.2f mm3' % (t['a'], t['b'], t['mm3']) for t in touching))[:44]}",
+             *([f" min gap   {float(checks['min_gap_mm']):.2f} mm between pieces"] if checks.get("min_gap_mm") is not None else []),
              f" cuts      {'none' if not cuts else str(len(cuts)) + ' — see notes'}   debris {sum(debris.values()):.1f} mm3",
              f" overhang  {100 * oh:4.1f} % of area > {OVERHANG_DEG:.0f}°" if oh == oh else " overhang  —", "",
              "MORPHOSPACE", f" ceph {gv('cephFrac'):.2f}  pyg {gv('pygFrac'):.2f}  axis {gv('axisFrac'):.2f}  glab {gv('glabInflate'):.2f}",

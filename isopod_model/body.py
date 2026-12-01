@@ -1035,6 +1035,67 @@ def kit_fit18(rows_):
     return float(min(th) * RW.default_scale(rows_) / RW.MIN_JOINT_MM)
 
 
+# ---- 27 Nov 2026: joints big enough to print loose. One kit serves the whole animal and the SHORTEST thoracic row sets
+# it, so a body whose rows shorten to the rear (the harpetid's drawing: 7.7 -> 4.2 mm) got joints 0.35 x the isopod's
+# (a 4 mm ball) at hand size while its front rows could hold 0.6. Claire's prints (26 Nov): the harpetid at 0.35 came
+# off the bed fused and stiff; the ptychopariid at 0.50 moves. So a hand-sized build now aims at KIT_SAFE: the thoracic
+# rows are levelled just as far as that takes (the short ones lengthened, the long ones shortened, their sum and count
+# kept), then the print may grow up to the bed; an animal that still falls short is built as before and says so.
+KIT_SAFE = 0.5            # the joint kit, x the isopod's, that printed loose (the ptychopariid; a 5.75 mm ball, 0.12 mm clearance)
+BED_MM = 256.0            # a hand-sized print may grow to this for KIT_SAFE joints (blueprint.BED_MM)
+
+
+def level_lens(lens, need):
+    """Thoracic row lengths with none shorter than `need` and the same sum: the short rows raised to `need`, the longer
+    ones scaled down together (never below `need`). When even equal rows fall short (mean < need) all are made equal --
+    the most the shortest can get. None when there is nothing to do."""
+    L = np.asarray(lens, float); n = len(L)
+    if n == 0 or L.min() >= need - 1e-9: return None
+    total = float(L.sum())
+    if total / n <= need:
+        return None if L.max() - L.min() < 1e-9 else [total / n] * n
+    low = L < need
+    for _ in range(n + 1):
+        c = (total - need * low.sum()) / L[~low].sum(); new = (L * c < need) | low
+        if (new == low).all(): break
+        low = new
+    return [float(need if low[i] else L[i] * c) for i in range(n)]
+
+
+def with_lens(spec, rows_, lens):
+    """`spec` with its thoracic rows' lengths set to `lens` (in order): in the explicit list when it has one, else as
+    per-row edits on top of whatever edits it carries. rows_ = the resolved rows (rows.plans(...)['rows'])."""
+    spec = dict(spec or {}); it = iter(lens)
+    idx = [i for i, r in enumerate(rows_) if r["kind"] == "thorax"]
+    if spec.get("list") is not None:
+        lst = [dict(r) for r in spec["list"]]
+        for i in idx: lst[i]["len"] = round(next(it), 4)
+        spec["list"] = lst; return spec
+    edits = {str(k): dict(v) for k, v in (spec.get("rows") or {}).items()}
+    for i in idx: edits.setdefault(str(i), {})["len"] = round(next(it), 4)
+    spec["rows"] = edits; return spec
+
+
+def joint_plan(P, rows, R0, E18):
+    """The hand-sized build's rows and size for KIT_SAFE joints. rows: the body spec; R0 = rows.plans(P, rows); E18 = the
+    animal's longest plan side at the isopod's pitch. Returns dict(rows, s18, fit, E18, hand, levelled): the spec to
+    build (levelled or as given), its pitch scale and kit fit, E18 in that scale, the size to aim at (HAND_MM..BED_MM),
+    and the thoracic lengths before / after when it levelled (model mm)."""
+    import rows as RW
+    s18 = RW.default_scale(R0["rows"]); fit = kit_fit18(R0["rows"]); out = dict(rows=rows, s18=s18, fit=fit, E18=float(E18), hand=HAND_MM, levelled=None)
+    if rows.get("shield") is not None: return out                              # the shield component lays its own rows out
+    sigma = s18 * min(1.0, HAND_MM / float(E18))                               # print mm per model mm at hand size
+    th = [r["len"] for r in R0["rows"] if r["kind"] == "thorax"]
+    new = level_lens(th, RW.MIN_JOINT_MM * KIT_SAFE / sigma) if th else None
+    if new is not None:
+        spec = with_lens(rows, R0["rows"], new); R1 = RW.plans(P, spec, strict=False); s18b = RW.default_scale(R1["rows"])
+        out.update(rows=spec, s18=s18b, fit=kit_fit18(R1["rows"]), E18=float(E18) * s18b / s18,   # the same animal in model mm: only the pitch scale moved
+                   levelled=dict(before=[round(float(v), 3) for v in th], after=[round(float(v), 3) for v in new]))
+    k = out["fit"] * min(1.0, HAND_MM / out["E18"])                            # the kit it would get at hand size
+    if k < KIT_SAFE - 0.005 and out["E18"] > HAND_MM: out["hand"] = float(min(BED_MM, HAND_MM * KIT_SAFE / max(k, 1e-6)))
+    return out
+
+
 def _extent_print(parts, s):
     """The longest side of the flat animal in plan, print mm (parts in model mm; print = model / s)."""
     b = np.array([p.bounds for p in parts if p is not None and len(p.vertices)])
@@ -1134,9 +1195,12 @@ def build(P, head=None, face=None, outline=None, rows=None, preview=False):
             try: pv = _build_rows(P, head, face, outline, dict(rows, print_scale=s18 * r0), kit=hand_kit(r0, fit, cap), s18=s18)   # ran past the
             finally: PREVIEW = keep                                              # site tunnel's ~100 s and every queued build failed with its
             E18 = _extent_print(pv[0], pv[3]["s"]) / r0; del pv; gc.collect()    # HTML error page)
-        ratio = hand_ratio(E18, fit)
-        out = _build_rows(P, head, face, outline, dict(rows, print_scale=s18 * ratio), kit=hand_kit(ratio, fit, cap), s18=s18)
-        _extent18_put(key, _extent_print(out[0], out[3]["s"]) / ratio)          # remembered (also on disk) for the next build of this animal
+        JP = joint_plan(P, rows, R0, E18); s18_0 = s18                           # 27 Nov 2026: joints of KIT_SAFE where the animal allows (see KIT_SAFE)
+        rows, s18, fit, E18 = JP["rows"], JP["s18"], JP["fit"], JP["E18"]
+        ratio = hand_ratio(E18, fit, JP["hand"]); kit = hand_kit(ratio, fit, cap)
+        out = _build_rows(P, head, face, outline, dict(rows, print_scale=s18 * ratio), kit=kit, s18=s18)
+        ROWS_INFO.update(levelled=JP["levelled"], hand_mm=JP["hand"], kit_short=bool(kit < KIT_SAFE - 0.005))
+        _extent18_put(key, _extent_print(out[0], out[3]["s"]) / ratio * s18_0 / s18)   # remembered (also on disk) for the next build of this animal, in the scale of its rows as given
         return out
     ROWS_INFO.clear()
     plans = placed_plans(P)
