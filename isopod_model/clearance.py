@@ -22,10 +22,17 @@ head came off in Claire's hands (26 Nov); a head joint held by much less lip tha
 """
 import numpy as np, trimesh
 import manifold3d as mf
+from scipy.spatial import cKDTree
 
 TOL = 0.01          # mm: a pair is tight when its gap is below `gap` by more than this
 REACH = 0.35        # mm beyond `gap`: the keeper's triangles this near the giver are swept
 MAX_CUT = 0.02      # a cut that would remove more than this share of a piece is refused (reported, the piece left alone)
+MARGIN = 0.15       # mm added to the reach when the giver distance is read from a KD-tree of its surface (which over-
+#                     estimates the true surface distance by up to half the sample spacing): over-select, never miss
+_ICO0 = trimesh.creation.icosphere(subdivisions=0, radius=1.0)      # the swept ball: a 12-vertex icosahedron (few hull
+_ICO0_INSC = float(np.abs((_ICO0.triangles.mean(1) * _ICO0.face_normals).sum(1)).min())   # points -> a fast union); its
+_BALL = _ICO0.vertices / _ICO0_INSC                                # vertices scaled so the solid CIRCUMSCRIBES the unit
+#                     sphere (inscribed radius 1), so a ball of radius gap is contained -> the gap is opened, never under-cut
 
 
 def _man(t):
@@ -43,15 +50,22 @@ def _box(m):
 
 
 def _grown(keep, give, gap):
-    """The keeper grown by `gap` where it is within gap + REACH of the giver, as one solid (empty when nothing is near)."""
+    """The keeper grown by `gap` where it is within gap + REACH of the giver, as one solid (empty when nothing is near).
+    1 Dec 2026: the giver is first cropped to the keeper's box and its surface sampled into a KD-tree, so the per-keeper-
+    point distance is a fast nearest-neighbour query instead of trimesh.proximity.closest_point over the whole giver
+    (that one call was minutes on a 400k-face head); the ball is the coarse _BALL above (far fewer hull points -> a much
+    faster union). Same cut to within the ball's faceting, erring looser, never tighter. Pieces in print mm."""
     K = keep.to_mesh(); V = np.asarray(K.vert_properties)[:, :3].astype(float); F = np.asarray(K.tri_verts)
-    g = _tri(give); lo, hi = g.bounds
-    pts = np.vstack([V[F].mean(1), V[F[:, 0]], V[F[:, 1]], V[F[:, 2]]]); d = np.full(len(pts), 9.0)
-    idx = np.where(np.all((pts > lo - 1) & (pts < hi + 1), axis=1))[0]
-    for i in range(0, len(idx), 4000): d[idx[i:i + 4000]] = trimesh.proximity.closest_point(g, pts[idx[i:i + 4000]])[1]
-    sel = np.where(d.reshape(4, -1).min(0) < gap + REACH)[0]
+    klo, khi = V.min(0), V.max(0); m = gap + REACH + 1.0
+    crop = mf.Manifold.cube((khi - klo + 2 * m).tolist()).translate((klo - m).tolist())
+    g = _tri(give ^ crop)                                                  # just the slice of the giver near the keeper
+    if not len(g.faces): return None
+    samples = np.vstack([g.vertices, g.triangles.mean(1)])                 # its surface as points (vertices + centroids)
+    pts = np.vstack([V[F].mean(1), V[F[:, 0]], V[F[:, 1]], V[F[:, 2]]])
+    d = cKDTree(samples).query(pts, workers=-1)[0]
+    sel = np.where(d.reshape(4, -1).min(0) < gap + REACH + MARGIN)[0]
     if not len(sel): return None
-    ball = trimesh.creation.icosphere(subdivisions=1, radius=gap).vertices
+    ball = _BALL * gap
     return mf.Manifold.batch_boolean([mf.Manifold.hull_points(np.vstack([ball + V[v] for v in F[f]]).astype(np.float32)) for f in sel], mf.OpType.Add)
 
 
