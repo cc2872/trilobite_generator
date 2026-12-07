@@ -41,6 +41,9 @@ CURL = 30.0         # every joint is CLEARED to this angle (the printed joint mo
 CURL_CLEAR_STEP = 3.0   # angular step for the head/segment clearance sweep (deg). 1.5 was exact-ish but doubled the
                         # boolean count; 3.0 halves it. If the curl check ever flags a sliver, lower this or widen the dilation.
 LIP_MIN = 0.8       # thinnest lip kept (model mm)
+WALL_SNAP = True    # 6 Dec 2026: the step from solid to plate at a part's rear joint plane is ONE plane -- cut there (_plate_cutter), not
+                    # left to the grid. False = as built until then: the step fell between two grid rows, at a different place in each
+                    # column (a striped wall under the plate, and a groove at each end of it)
 STRIP_PAST = 0.3    # the joint strip is cleared this far behind a part's rear face before the kit goes in (model mm)
 HEAD_JOINT_DEG = 50.0   # the cephalon joint J1 is relieved to turn this far (deg): Esteve et al. 2017 measure about 45 at the head
                         # joint, the kit alone stops at 36 (the neck's foot swings into the column base of the piece ahead). The
@@ -154,6 +157,43 @@ def _rear_edge(S, off, ax):
     o = np.argsort(xr); return np.interp(ax, xr[o], yr[o], right=-1e9)
 
 
+def _snap_rows(y, yr, eps=0.02, cols=None):
+    """The grid's rows with one moved onto the plane y = yr and the next just behind it, in every column the plane
+    crosses with at least two rows to spare (cols: only where True). Each column is taken the way its own rows run,
+    front to rear or rear to front; a column that runs both ways (an outline folded on itself) is left as it is."""
+    d = np.diff(y, axis=0); up = (d >= 0).all(0); down = (d <= 0).all(0) & ~up; out = y.copy()
+    for which, flip in ((up, False), (down, True)):
+        if cols is not None: which = which & np.asarray(cols, bool)
+        idx = np.nonzero(which)[0]
+        if not len(idx): continue
+        yy = (y[::-1] if flip else y)[:, idx].copy(); nv = yy.shape[0]
+        j = (yy <= yr).sum(0) - 1; c = np.nonzero((j >= 1) & (j < nv - 2))[0]
+        yy[j[c], c] = yr; yy[j[c] + 1, c] = yr + eps
+        out[:, idx] = yy[::-1] if flip else yy
+    return out
+
+
+def _plate_cutter(xs, y, top, bot, plate, yr):
+    """What comes out from under a part behind its rear joint plane: from below the bed up to the plate's underside (bot where
+    the part is a plate), on rows of its own that start ON the plane y = yr and run straight back past the rear edge. Cutting
+    with it makes the step from solid to plate one plane whatever way the part's own grid runs there. Columns with under two
+    rows behind the plane are not cut (they stay solid to their own rear edge). None when the grid's rows do not all run front
+    to rear, or there is nothing to cut: the part is then built as before."""
+    if (np.diff(y, axis=0) < 0).any(): return None
+    nv = y.shape[0]; yb = y[-1]; n_b = plate.sum(0)
+    idx = np.nonzero((n_b >= 2) & (yb - yr > 0.3))[0]
+    if len(idx) < 2: return None
+    under = np.where(plate, bot, top - WALL); m = int(min(nv, max(4, n_b[idx].max() + 1))); t = np.linspace(0, 1, m)[:, None]; out = []
+    for run in np.split(idx, np.nonzero(np.diff(idx) > 1)[0] + 1):
+        if len(run) < 2: continue
+        Y = yr + (yb[run] + 0.5 - yr)[None, :] * t
+        X = np.stack([np.interp(Y[:, i], y[:, c], xs[:, c]) for i, c in enumerate(run)], axis=1)
+        Z = np.stack([np.interp(Y[:, i], y[:, c], under[:, c]) for i, c in enumerate(run)], axis=1)
+        Z = np.where(Z > 1e-6, Z, -0.9)                                      # where the plate is solid to the bed (a thin margin) nothing is cut
+        out.append(M._closed(np.c_[X.ravel(), Y.ravel(), Z.ravel()], np.c_[X.ravel(), Y.ravel(), np.full(X.size, -1.0)], m, len(run)))
+    return out or None
+
+
 def _turn(y, z, pv, a):
     """(y, z) turned about the pivot by a curl of a degrees (the part behind goes down)."""
     c, s = math.cos(math.radians(a)), math.sin(math.radians(a)); dy, dz = y - pv[0], z - pv[1]
@@ -249,20 +289,29 @@ def build_part(k, plans, P, J, PV, U=None, shell=False, strip_w=None):
     xs, ys, zs = sample_plan(S, nu, nv)                                     # the generator's own smoothing (mesh.sample_grid, vectorised)
     y = ys + off; ga = J["gap_axial"]
     top = part_top(k, plans, J, PV, xs, y, zs, U if k == 1 else None)
-    bot = np.zeros_like(top)
+    bot = np.zeros_like(top); plate = None
     if shell and kind != "head":
         yr = plans[k + 1][3] - 0.5 * ga if k < len(plans) - 1 else np.inf
+        if WALL_SNAP and np.isfinite(yr): y = _snap_rows(y, yr, cols=np.abs(xs).max(0) <= (strip_w or 0.0) + 1.0)   # the column strip's rear face
         bot = np.where((np.abs(xs) > (strip_w or 0.0) + 1.0) | (y > yr), top - WALL, bot)   # the slab everywhere; the column strip
                                                                                # stays solid to the bed only ahead of the rear joint plane
     elif k < len(plans) - 1:
         yr = plans[k + 1][3] - 0.5 * ga
-        bot = np.where(y > yr, top - WALL, bot)                             # the plate behind the rear joint plane
+        plate = y > yr
+        bot = np.where(plate, top - WALL, bot)                              # the plate behind the rear joint plane
     k_or = _OR.strength()
     if k_or > 0 and kind != "head" and not shell: top, bot = roll_edges(xs, ys, top, bot, strip_w, k_or)
     bot = np.clip(np.minimum(bot, top - 0.6), 0.0, None)
     top = np.maximum(top, bot + 0.6)
+    cutters = _plate_cutter(xs, y, top, bot, plate, yr) if (WALL_SNAP and plate is not None) else None
+    if cutters: bot = np.where(plate, 0.0, bot)                             # solid to the bed, then the underside is cut out from the plane back
     T = np.c_[xs.ravel(), y.ravel(), top.ravel()]; B = np.c_[xs.ravel(), y.ravel(), bot.ravel()]
-    return M._closed(T, B, zs.shape[0], zs.shape[1])
+    part = M._closed(T, B, zs.shape[0], zs.shape[1])
+    if cutters:
+        w = M.to_manifold(part)
+        for c in cutters: w = w - M.to_manifold(c)
+        part = M.from_manifold(_force(w))
+    return part
 
 
 def front_cutter(k, plans, J, PV, K, step=0.1, U=None):
@@ -799,6 +848,9 @@ def _SH_RIM(sh, face):
     import importlib; HC_ = importlib.import_module(type(sh).__module__).HC; return HC_.face_of(face).get("rim", HC_.RIM)
 
 
+GENAL_EPS = 0.02    # outline genal_one: how far the spine's strip stands over the plate inside the head, scale-1 units
+
+
 def genal_piece_solids(S, off, face):
     """The shaped head's genal piece (anatomy/genal.py through shaped_head.Shape.piece) as solids, both sides, in model mm,
     solid to the bed. Where the body passes under it, pocket_head hollows it (12 Nov 2026: nothing is lifted, nudged or
@@ -808,16 +860,20 @@ def genal_piece_solids(S, off, face):
     sh = S["shape"]; pc = getattr(sh, "piece", None)
     if pc is None or not pc.bands: return []
     k = S["scale"]; kz = S["kz"]; flap = S["flap"]; out = []
-    strip = not sh.o["brim_w"] > 0
+    strip = not sh.o["brim_w"] > 0; one = bool(getattr(sh, "clear_root", False))   # outline genal_one, on a head whose spine is its genal angle (shaped_head)
     if strip:
         sk = np.asarray(pc.skeleton, float); cum = np.r_[0, np.cumsum(np.hypot(*np.diff(sk, axis=0).T))]
         Ls_ = min(float(pc.Ls), float(cum[-1])); gs = float(sh.o.get("genal_sharp", 0.0)); hw_end = float(pc.hw(Ls_))
-        lead = 0.8 * pc.W; capL = (1.5 + 2.5 * gs) * hw_end
+        lp = sh.lead_path() if one else None; la = None if lp is None else np.r_[0, np.cumsum(np.hypot(*np.diff(lp, axis=0).T))]
+        lead = float(la[-1]) if one else 0.8 * pc.W; capL = (1.5 + 2.5 * gs) * hw_end; n_lead = 72 if one else 12
         t0 = (sk[1] - sk[0]) / max(np.hypot(*(sk[1] - sk[0])), 1e-12); i1 = np.searchsorted(cum, Ls_ - 1e-9); i1 = min(max(i1, 1), len(sk) - 1)
         t1 = (sk[i1] - sk[i1 - 1]) / max(np.hypot(*(sk[i1] - sk[i1 - 1])), 1e-12); end = np.array([np.interp(Ls_, cum, sk[:, 0]), np.interp(Ls_, cum, sk[:, 1])])
-        nu_b, nv_b = 141, 17; S_ = np.r_[np.linspace(-lead, 0, 12, endpoint=False), np.linspace(0, Ls_, nu_b - 12 - 24, endpoint=False), Ls_ + capL * np.linspace(0, 1, 24)]
+        nu_b, nv_b = (201, 33) if one else (141, 17)
+        S_ = np.r_[np.linspace(-lead, 0, n_lead, endpoint=False), np.linspace(0, Ls_, nu_b - n_lead - 24, endpoint=False), Ls_ + capL * np.linspace(0, 1, 24)]
         cx = np.where(S_ < 0, sk[0, 0] + S_ * t0[0], np.where(S_ > Ls_, end[0] + (S_ - Ls_) * t1[0], np.interp(S_, cum, sk[:, 0])))
         cy = np.where(S_ < 0, sk[0, 1] + S_ * t0[1], np.where(S_ > Ls_, end[1] + (S_ - Ls_) * t1[1], np.interp(S_, cum, sk[:, 1])))
+        if one:                                                       # inside the head the centreline is the head's own (Shape.lead_path)
+            cx = np.where(S_ < 0, np.interp(S_ + lead, la, lp[:, 0]), cx); cy = np.where(S_ < 0, np.interp(S_ + lead, la, lp[:, 1]), cy)
         tx, ty = np.gradient(cx), np.gradient(cy); tn = np.maximum(np.hypot(tx, ty), 1e-12); nx, ny = ty / tn, -tx / tn
         tc = np.clip((S_ - Ls_) / max(capL, 1e-9), 0, 1); close = (1 - gs) * np.sqrt(np.clip(1 - tc ** 2, 0, 1)) + gs * (1 - tc)
         hw_ = np.array([float(pc.hw(min(max(s_, 0.0), Ls_))) for s_ in S_]) * close
@@ -825,11 +881,42 @@ def genal_piece_solids(S, off, face):
         sn = np.clip(S_ / max(Ls_ + capL, 1e-9), 0, 1)
         crest = sh.o["horn_h"] * _SH_RELIEF(sh) * (1 - (0.55 + 0.42 * gs) * sn)
         crest = np.minimum(crest, float(sh.o.get("horn_aspect", 1.0)) * 2.0 * hw_ / max(getattr(sh, "zk", 1.0), 1e-6))
+        flat = one and float(sh.o.get("genal_flat", 0.0)) > 0
+        if flat:                                                            # genal_flat: everything level. The plate fills the corner, the spine is a
+            crest = np.minimum(sh.level(face), float(sh.o.get("horn_aspect", 1.0)) * 2.0 * hw_ / max(getattr(sh, "zk", 1.0), 1e-6))   # flat
+            crest = crest * (S_ >= -0.5 * pc.W)                             # blade at that height (it starts inside the fill, at the fill's height: nothing to see)
+        elif one: crest = crest * (1 - smoothstep(0.0, lead, -S_))          # genal_one: the ridge fades forward on the head, as the head's own does (Shape.spine_field)
         e_ = 0.6 * float(_SH_RIM(sh, face)) * close
         V_ = np.linspace(-1, 1, nv_b)[:, None]; tt = 1 - np.abs(V_)
         sect = (1 - gs) * np.sqrt(np.clip(1 - (1 - tt) ** 2, 0, 1)) + gs * tt ** 0.75
-        x1 = cx[None, :] + V_ * hw_[None, :] * nx[None, :]; y1 = cy[None, :] + V_ * hw_[None, :] * ny[None, :]
+        if flat: sect = np.sqrt(np.clip(1 - (1 - np.clip(tt / 0.35, 0, 1)) ** 2, 0, 1))   # a flat top between two rounded shoulders
+        hw_s = np.repeat(hw_[None, :], nv_b, 0)                             # the half-width on each side of the centreline
+        if one:
+            from scipy.ndimage import gaussian_filter1d
+            RO_ = float(sh.ax[-1])
+            def in_head(x, y):
+                yf_, yr_ = sh.edges(np.abs(x)); return (np.abs(x) <= RO_) & (y >= yf_) & (y <= yr_)
+            fr = np.linspace(1.0, 0.05, 115); ld = S_ < 0
+            for sgn in (1.0, -1.0):                                         # inside the head each side stops just short of the head's margin, and the
+                px = cx[None, ld] + sgn * fr[:, None] * hw_[None, ld] * nx[None, ld]; py = cy[None, ld] + sgn * fr[:, None] * hw_[None, ld] * ny[None, ld]   # section is
+                ok = in_head(px, py); first = np.where(ok.any(0), ok.argmax(0), len(fr) - 1)                           # fitted to that width, so its edge lies ON the plate
+                over = 0.995 if flat else 0.97 + 0.05 * smoothstep(-pc.W, 0.0, S_[ld])   # ... but for the last root width (not genal_flat), where it comes out to the margin and a hair
+                keep = np.where(first > 0, np.minimum(over * fr[first], 1.0), 1.0)   # past it: there the plate is at its edge floor and the strip's own edge
+                keep = np.minimum(gaussian_filter1d(keep, 2.0, mode="nearest"), keep + 0.005)   # is the head's, so it runs on into the spine's edge unbroken
+                rows = np.nonzero((V_[:, 0] * sgn) > 0)[0]; cols = np.nonzero(ld)[0]
+                hw_s[np.ix_(rows, cols)] = hw_[None, cols] * keep[None, :]
+        x1 = cx[None, :] + V_ * hw_s * nx[None, :]; y1 = cy[None, :] + V_ * hw_s * ny[None, :]
         z1 = e_[None, :] + crest[None, :] * sect
+        if one:                                                       # at the root the strip carries the whole surface: its ridge run into the
+            inside = in_head(x1, y1); e0 = 0.6 * float(_SH_RIM(sh, face))   # plate's surface under it (inside the head) or into the edge floor (outside)
+            soft = smoothstep(0.0, lead, -S_)[None, :] * (V_ < 0)           # -- one formula across the margin, so nothing steps where the strip leaves.
+            G1 = crest[None, :] * ((1 - soft) * sect + soft * np.sin(0.5 * np.pi * tt) ** 2)   # Forward its inner side softens (no edge): the border swells into it
+            zpl = np.where(inside, sh.z(x1, y1, face, ridge=False), e0)
+            S_in = float(S_[inside.any(0)].max()) if inside.any() else 0.0  # it eases to its own section over one root width past the head's last column
+            wb = 1 - smoothstep(S_in, S_in + pc.W, S_)[None, :]
+            if flat: G1 = crest[None, :] * (wb + (1 - wb) * sect)          # genal_flat: flat right to its edges while it is over the head (walls), then shouldered
+            zf = np.maximum(zpl, e0 + G1) if flat else np.maximum(sh.ridge_on(zpl, G1, e0, s=0.1), e0 + G1)
+            z1 = (1 - wb) * z1 + wb * zf + GENAL_EPS                        # a hair above the plate (which is built without the ridge)
         X = k * x1; Y = flap + k * y1 + off; top = np.maximum(kz * z1, 0.6); top[:, -1] = top[:, -1].mean()
         m_ = M._closed(np.c_[X.ravel(), Y.ravel(), top.ravel()], np.c_[X.ravel(), Y.ravel(), np.zeros(X.size)], nv_b, nu_b)
         if m_.volume < 0: m_.invert()
@@ -879,7 +966,10 @@ def shaped_head(P, plans, PV, K, J, outline, face):
     solid to the bed with its genal piece; where the body passes under it, pocket_head (in _build) hollows its underside."""
     import shaped_head as SH
     fc = face_of(P, face); S = SH.plan(P, plans, K, outline, fc); off = plans[0][3]
-    plans[0] = ("head", HEAD, S, off)
+    plans[0] = ("head", HEAD, S, off); one = bool(S["shape"].o.get("genal_one", 0.0) > 0.5 and getattr(S["shape"], "corner_horn", False))   # outline genal_one; a spine moved along the margin (genal_at) stays as built
+    if one and not (S["shape"].spine_leaves() and not S["shape"].vault_corner(fc)): one = False   # ... and so do a spine that does not carry on from the margin and a head that stands over its genal corner (an agnostid)
+    S["shape"].ridge_in_plate = not one; S["shape"].follow_margin = S["shape"].clear_root = one
+    if one: S["shape"].LEAD_W = 5.0                                 # the ridge runs five root widths forward along the side border (three as built), so it rises slowly
     nu, nv = 401, 201                                                       # sampled directly: the generator's smoothing
     sh = S["shape"]; k = S["scale"]                                         # (mesh.sample_grid's blur) would wipe the sculpt
     Ug, Vg = np.meshgrid(np.linspace(-1, 1, nu), np.linspace(0, 1, nv))

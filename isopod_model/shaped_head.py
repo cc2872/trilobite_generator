@@ -48,9 +48,19 @@ OUTLINE = dict(
     notch=0.048,       # the rear margin bows back between the genal angles: depth / axial length (0 straight across)
     notch_exp=2.0,     # 2 = an elliptical U; higher = straight across, then a late bend
     dome_fill=0.82,    # the vaulted part / the whole (0.6 leaves a broad flat brim: Harpetida)
+    rear_fall=0.0,     # 6 Dec 2026: the vault falls to the rim along the rear margin where no thorax lies behind it (outside the
+                       # first segment's reach): the radius of that round-over / half-width. 0 = as built (the vault cut by the
+                       # margin: a wall as tall as the vault, e.g. the agnostid's rear flank)
     horn_h=0.32,       # the spine's ridge height / relief (a flat prolongation ~0.18)
     horn_aspect=1.0,   # 9 Nov 2026: the spine's height / its local width, at most (THE genal-spine bug: the crest was horn_h x the head's
                        # relief whatever the spine's width, so a thin spine was a tall standing blade); 1 = as tall as wide; 9 = as built
+    genal_one=0.0,     # 6 Dec 2026: 1 = the spine's root built as ONE surface (body.genal_piece_solids): the plate flat under the root,
+                       # the web a flat plate, the spine's own strip running five root widths forward along the side border and rising
+                       # slowly. Only where the spine is the genal angle (genal_at 0), carries on from the margin (Shape.spine_leaves) and
+                       # the corner is flat: a head that stands over its corner (an agnostid's vault) is left as built. 0 = as built
+    genal_flat=0.0,    # with genal_one: > 0 = LEVEL. The head's corner is filled flat to this share of its own border's height (1 = the
+                       # border's top) round the spine's root, easing out forward, and the web and the spine (a flat blade) are at that
+                       # same height: nothing rises anywhere. 0 = off
     genal_sharp=0.0,   # 9 Nov 2026: 0 = the ridge as built (quarter-ellipse section, crest tapering to 45 % at the tip); 1 = a sharp spine
                        # (triangular section, crest tapering to a point at the tip)
     height=1.0,        # crown height, x the model's usual head height
@@ -82,7 +92,7 @@ OUTLINE_RANGE = dict(   # what the silhouette is drawn for (11 Oct 2026: a 0.2-l
     width=(0.5, 4.0), length=(0.4, 2.5), front_exp=(1.0, 8.0), front_point=(0.0, 1.5), widest=(0.0, 0.8), side=(0.0, 1.0), rear_taper=(0.0, 0.9),
     corner=(0.0, 0.5), genal=(0.0, 5.0), genal_w=(0.02, 1.0), genal_tip=(0.0, 1.0), genal_angle=(-180.0, 180.0), genal_kink=(0.0, 0.9),
     genal_kink_angle=(-180.0, 180.0), genal_web=(0.0, 1.0), genal_web_round=(-1.0, 1.0),
-    notch=(0.0, 1.0), notch_exp=(1.0, 8.0), dome_fill=(0.3, 1.0), horn_h=(0.0, 1.0), genal_sharp=(0.0, 1.0), horn_aspect=(0.3, 9.0), height=(0.2, 3.0), genal_at=(-1.0, 1.0),
+    notch=(0.0, 1.0), notch_exp=(1.0, 8.0), dome_fill=(0.3, 1.0), rear_fall=(0.0, 0.8), horn_h=(0.0, 1.0), genal_one=(0.0, 1.0), genal_flat=(0.0, 1.0), genal_sharp=(0.0, 1.0), horn_aspect=(0.3, 9.0), height=(0.2, 3.0), genal_at=(-1.0, 1.0),
     front_flat=(0.0, 0.9), front_dent=(0.0, 0.5), point_w=(0.02, 1.0), point_fork=(0.0, 0.9), brim_w=(0.0, 1.0), brim_rise=(-0.5, 1.0),
     brim_curve=(-1.0, 1.0), brim_roll=(0.0, 0.5), brim_pits=(0, 10), fringe_n=(0, 24), fringe_len=(0.02, 1.0), fringe_w=(0.005, 0.15),
     fringe_from=(0.0, 1.0), fringe_to=(0.0, 1.0), fringe_rise=(-30.0, 60.0), dot_r=(0.02, 0.3))
@@ -408,7 +418,7 @@ class Shape:
             self.piece = GN.Piece((x0, y0), Lh, w0, o["genal_angle"], kink=o["genal_kink"], kink_angle=o["genal_kink_angle"],
                                   tip=o["genal_tip"], web=anchor, web_round=o["genal_web_round"], hw_min=0.35, inward=inward, organic=organic)
             self.notes += self.piece.notes
-        self.horn, self.x_in, self.yg, self.xg, self.yw = horn, x_in, yg, xg, yw
+        self.horn, self.x_in, self.yg, self.xg, self.yw = horn, x_in, yg, xg, yw; self.corner_horn = bool(corner_horn)
         gd = self.dot_shift(xg, yg); self.xg_d, self.yg_d = xg + gd[0], yg + gd[1]   # the genal angle where the dots put it (its handle)
         Xmax = self.Xmax = float(RO)                               # the columns hold the head proper; the genal piece is its own solid
         ax = self.ax = np.linspace(0, Xmax, n); body = ax <= RO
@@ -432,6 +442,10 @@ class Shape:
             run = _dense(rear[k:min(e + 2, n)]) if e > k or e + 1 < n else rear[k:k + 1]
             (segs_o if ro[k] else segs_i).append(run); k = e + 1
         out = np.vstack(segs_o); self.T_out = cKDTree(out)
+        self.T_fall = None; self.fall_from = RO / max(o["width"], 1e-6) if body_reach is None else float(body_reach)
+        if o["rear_fall"] > 1e-6:                                  # the rear margin outside the thorax's reach, up to the genal angle
+            ex = body & ~ro & (ax >= self.fall_from)
+            if ex.sum() >= 2: self.T_fall = cKDTree(_dense(rear[ex]))
         self.arc = np.r_[0, np.cumsum(np.hypot(*np.diff(out, axis=0).T))]
         inn = np.vstack(segs_i) if segs_i else np.array([[0.0, 1e4]]); self.T_in = cKDTree(inn)
         self.Lh = Lh
@@ -471,9 +485,14 @@ class Shape:
         g["front"] = 1 - g["behind"]
         return g
 
-    def z(self, x, y, face=None):
+    clear_root = False      # True (outline genal_one, set in body.shaped_head): the borders' rolls, which the margin carries round the tab under the spine's root and up
+                            # to the genal angle, come down to the edge floor under the spine's root and just beside it
+    ridge_in_plate = True   # False (genal_one): the plate is built WITHOUT the spine's ridge; the spine's own strip carries it
+
+    def z(self, x, y, face=None, spine=True, ridge=None):
         """The surface at scale 1 (relief 10): the crescent head's, on this outline. Features sit at the same
-        FRACTIONS of the head's length as on the crescent (the glabella, the eyes, the dome's centre)."""
+        FRACTIONS of the head's length as on the crescent (the glabella, the eyes, the dome's centre). spine=False: the
+        plate as if it had no genal spine. ridge: whether the spine's ridge is run into it (None = ridge_in_plate)."""
         ax = np.abs(np.asarray(x, float)); y = np.broadcast_to(np.asarray(y, float), ax.shape)
         Yh = HC.Y0 + y * (HC.LC / self.L1)
         G = self.fields(ax, y); o = self.o
@@ -502,24 +521,162 @@ class Shape:
             if self.T_oc is not None:                              # at the genal corner the plate takes the piece's own section, so
                 zp = self._piece_section(ax, y)                    # the posterior border's furrow and rim do not cross the brim there
                 z = corner * z + (1 - corner) * zp                 # (they made an X-shaped crease and a seam line at the root)
-        if self.piece is not None and not o["brim_w"] > 0:             # 12 Nov 2026: the spine's ridge runs on into the plate (spine_field)
-            G, e_ = self.spine_field(ax, y, face); wG = smoothstep(0.0, 0.25, G)
-            z = (1 - wG) * z + wG * OR_smax(z, e_ + G, 0.3)
-        return z + HC._detail(ax, Yh, face) if HC.has_detail(face) else z
+        if self.T_fall is not None:                                # 6 Dec 2026: rear_fall -- a quarter round from the vault down to the edge floor
+            R = o["rear_fall"] * RO; e_ = 0.6 * float(HC.face_of(face).get("rim", HC.RIM))
+            d = self.T_fall.query(np.column_stack([np.ravel(ax), np.ravel(y)]))[0].reshape(np.shape(ax))
+            fall = np.sqrt(np.clip(1 - (1 - np.clip(d / R, 0, 1)) ** 2, 0, 1))
+            fall = 1 - (1 - fall) * smoothstep(self.fall_from - 0.15 * RO, self.fall_from, ax)   # nothing changes over the thorax
+            z = e_ + (z - e_) * fall
+        if spine and self.piece is not None and not o["brim_w"] > 0:   # 12 Nov 2026: the spine's ridge runs on into the plate (spine_field)
+            G, e_, t_sp, s_sp = self.spine_field(ax, y, face, full=True)
+            if self.clear_root:                                        # genal_one: the plate comes down to the level (the edge floor, or genal_flat's) in two
+                Wc = min(self.piece.W, 0.1 * RO); hw0 = max(float(self.piece.hw(0.0)), 1e-6)   # places only -- the head's own border band, tapering along
+                s0 = -max(self.lead(), 1.5 * Wc) if o["genal_flat"] > 0 else -1.5 * Wc         # the ridge's path, and the tab behind the root line with the
+                Lv = self.level(face)                                                          # sliver beside it. Nothing else is lowered: a reach measured
+                wbd = self.border_w(face); do_ = self.fields(ax, y)["do"]                      # from the spine's width took the foot off a dome that stands
+                band = (1 - smoothstep(wbd, 1.4 * wbd, do_)) * smoothstep(s0, -0.75 * Wc, s_sp)   # near the margin (asaphids)
+                tab = smoothstep(-0.3 * Wc, 0.0, s_sp) * smoothstep(-0.9, -0.45, t_sp)
+                bh_ = self.border_h(face); tab = tab * (1 - smoothstep(2.0 * bh_, 3.0 * bh_, z - (e_ + Lv)))   # the tab carries border rolls; anything far taller is the head itself
+                z = z - tab * np.maximum(z - (e_ + Lv), 0.0)
+                z = z - band * np.maximum(z - np.maximum(e_ + Lv, self._floor_inward(ax, y, z, band, wbd, face)), 0.0)
+                if o["genal_flat"] > 0:                                # genal_flat: ... and the corner is filled level round the root, easing out forward
+                    W_ = Wc; r_ = np.hypot(ax - float(self.piece.root[0]), y - float(self.piece.root[1]))   # (a border's reach: a very wide spine does not fill the whole head)
+                    z = np.maximum(z, e_ + Lv * (1 - smoothstep(3.5 * W_, 6.0 * W_, r_)))
+            if self.ridge_in_plate if ridge is None else ridge: z = self.ridge_on(z, G, e_)
+        if not HC.has_detail(face): return z
+        det = HC._detail(ax, Yh, face)
+        if spine and self.piece is not None and self.clear_root and o["genal_flat"] > 0:   # genal_flat: furrows are drawn after the level, so one that runs
+            W_ = min(self.piece.W, 0.1 * RO)                                               # out to the margin by the genal angle would cut straight across
+            det = np.where(det < 0, det * smoothstep(1.5 * W_, 3.0 * W_, np.hypot(ax - float(self.piece.root[0]), y - float(self.piece.root[1]))), det)   # it: they fade toward the root (furrows only: raised detail stays)
+        return z + det
 
-    def spine_field(self, x, y, face=None):
+    def _floor_inward(self, ax, y, z, band, wbd, face):
+        """For the border band's taper (z): the lowest the head's own surface gets going IN from each point, within a border's width
+        and a half. A border falls inward to its furrow or floor, and comes down to that; a dome's foot rises inward, so its own
+        height is the lowest and it is not touched, however close to the margin the dome stands (7 Dec 2026: a fixed band width
+        still took 0.2 mm off an asaphid's dome where it nears the margin)."""
+        ax = np.asarray(ax, float); y = np.asarray(y, float); z = np.asarray(z, float); band = np.broadcast_to(band, z.shape); out = z.copy(); m = band > 1e-6
+        if not m.any(): return out
+        xa = np.broadcast_to(ax, z.shape)[m]; ya = np.broadcast_to(y, z.shape)[m]; h = 0.05
+        gx = self.fields(xa + h, ya)["do"] - self.fields(np.maximum(xa - h, 0.0), ya)["do"]; gy = self.fields(xa, ya + h)["do"] - self.fields(xa, ya - h)["do"]
+        n = np.hypot(gx, gy); ok = n > 1e-9; gx = np.where(ok, gx / np.maximum(n, 1e-9), 0.0); gy = np.where(ok, gy / np.maximum(n, 1e-9), 0.0); lo = z[m].copy()
+        for t in np.linspace(0.08, 1.5, 24) * wbd:
+            xq = xa + t * gx; yq = ya + t * gy; yf, yr = self.edges(np.abs(xq)); inside = (yq >= yf) & (yq <= yr) & (np.abs(xq) <= RO)
+            lo = np.where(inside, np.minimum(lo, self.z(xq, yq, face, spine=False)), lo)
+        out[m] = lo; return out
+
+    def border_w(self, face=None):
+        """The head's own border's width (scale 1): how far in from the side margin its relief runs before it bottoms out or the
+        head starts to rise again, read where border_h is read. Never wider than the spine's root."""
+        c = getattr(self, "_bw", None)
+        if c is not None: return c
+        p = self.piece; e_ = 0.6 * float(HC.face_of(face).get("rim", HC.RIM)); bh = self.border_h(face)
+        ring = self.ring; N = _normals(ring); i0 = int(np.argmin(np.hypot(ring[:, 0] - self.xg_d, ring[:, 1] - self.yg_d)))
+        back = ring[i0::-1]; Nb = N[i0::-1]; arc = np.r_[0, np.cumsum(np.hypot(*np.diff(back, axis=0).T))]; use = np.where((arc >= p.W) & (arc <= 6.0 * p.W))[0]
+        d = np.linspace(0.03, 2.0 * p.W, 60); ws = []
+        for j in use[::max(len(use) // 12, 1)]:
+            zz = self.z(back[j, 0] - d * Nb[j, 0], back[j, 1] - d * Nb[j, 1], face, spine=False) - e_
+            low = np.where((zz < 0.15 * bh) | (np.r_[np.diff(zz), 0.0] > 0.02 * max(bh, 1e-6)))[0]; ws.append(d[low[0]] if low.size else d[-1])
+        self._bw = float(np.clip(np.median(ws), 0.25 * p.W, p.W)) if ws else 0.5 * p.W; return self._bw
+
+    def _root_height(self, face=None):
+        """The head's own height above its edge floor (scale 1) where the spine's root will sit: the plate without the spine, on the
+        ridge's path over its last half root width."""
+        c = getattr(self, "_rh", None)
+        if c is not None: return c
+        p = self.piece; e_ = 0.6 * float(HC.face_of(face).get("rim", HC.RIM)); fm = self.follow_margin; self.follow_margin = True
+        lp = self.lead_path(); self.follow_margin = fm; la = np.r_[0, np.cumsum(np.hypot(*np.diff(lp, axis=0).T))]; use = la >= la[-1] - 0.5 * p.W
+        self._rh = float(np.median(self.z(lp[use, 0], lp[use, 1], face, spine=False)) - e_); return self._rh
+
+    def vault_corner(self, face=None):
+        """True where the head stands over its genal corner (an agnostid's vault): where the spine's root will sit, the plate without
+        the spine is taller than the head's own border at the margin. There is no flat corner to build the root on."""
+        return bool(self._root_height(face) > self.border_h(face))
+
+    def level(self, face=None):
+        """genal_flat's level above the edge floor (scale 1; 0 with genal_flat off): that share of the head's own border height, or the
+        head's own height where the root sits if that is more (an asaphid's low wide border runs straight into the dome's foot, which
+        is not lowered, so the blade comes up to meet it). Never above the border."""
+        if not self.o["genal_flat"] > 0: return 0.0
+        bh = self.border_h(face); return float(min(max(self.o["genal_flat"] * bh, self._root_height(face)), bh))
+
+    def spine_leaves(self):
+        """True where the genal spine carries on from the head's margin: it is at least a root width and a half long, and at its root it
+        turns no more than 50 degrees from the way the side margin runs into the genal angle. A spine swung across the head (genal_angle
+        runs to +-180) or a stub has no root to build as one surface."""
+        p = self.piece; sk = np.asarray(p.skeleton, float); cum = np.r_[0, np.cumsum(np.hypot(*np.diff(sk, axis=0).T))]
+        if cum[-1] < 1.5 * p.W: return False
+        fm = self.follow_margin; self.follow_margin = True; lp = self.lead_path(); self.follow_margin = fm
+        la = np.r_[0, np.cumsum(np.hypot(*np.diff(lp, axis=0).T))]
+        if la[-1] < 1.0 * p.W: return False
+        at = lambda u: np.array([np.interp(u, la, lp[:, 0]), np.interp(u, la, lp[:, 1])])
+        a = at(la[-1] - 0.5 * p.W) - at(max(la[-1] - 1.5 * p.W, 0.0)); b = np.array([np.interp(p.W, cum, sk[:, 0]), np.interp(p.W, cum, sk[:, 1])]) - sk[0]
+        na, nb = np.hypot(*a), np.hypot(*b)
+        return bool(na > 1e-9 and nb > 1e-9 and float(np.dot(a, b)) / (na * nb) >= np.cos(np.radians(50.0)))
+
+    @staticmethod
+    def ridge_on(z, G, e_, s=0.3):
+        """The spine's ridge (G above the edge floor e_, spine_field) run into a surface z: a smooth maximum (within s), eased in at the ridge's edge."""
+        wG = smoothstep(0.0, 0.25, G)
+        return (1 - wG) * z + wG * OR_smax(z, e_ + G, s)
+
+    LEAD_W = 3.0        # the spine's ridge runs this many root widths forward into the head, fading (spine_field; the strip in body.py)
+
+    def lead(self):
+        return min(self.LEAD_W * self.piece.W, 0.45 * self.L1)
+
+    follow_margin = False   # True (genal_one): inside the head the ridge runs along the side border, not straight on
+
+    def lead_path(self):
+        """The ridge's centreline inside the head, far end first, ending at the spine's root. As built: the spine's first
+        piece run straight on forward for lead(). follow_margin: along the head's side border, half a root width inside the
+        margin, so the whole section lies inside the head and the border itself swells into the spine."""
+        c = getattr(self, "_lead", None)
+        if c is not None and c[0] == self.follow_margin: return c[1]
+        p = self.piece; sk = np.asarray(p.skeleton, float); L = self.lead(); root = sk[0]
+        t0 = sk[1] - sk[0]; t0 = t0 / max(np.hypot(*t0), 1e-12); path = np.vstack([root - L * t0, root])
+        if self.follow_margin:
+            ring = self.ring; N = _normals(ring); hw = float(p.hw(0.0))
+            i0 = int(np.argmin(np.hypot(ring[:, 0] - self.xg_d, ring[:, 1] - self.yg_d)))          # the genal angle on the margin
+            back = ring[i0::-1]; arc = np.r_[0, np.cumsum(np.hypot(*np.diff(back, axis=0).T))]       # ... and forward along the side from it
+            use = (arc >= 0.75 * hw) & (arc <= L + hw)                                             # past the corner's own turn
+            if use.sum() >= 3:
+                off = (back - hw * N[i0::-1])[use][::-1]                                           # half a width inside, far end first
+                path = np.vstack([off, root])
+                d = np.r_[0, np.cumsum(np.hypot(*np.diff(path[::-1], axis=0).T))]                  # arc back from the root
+                if d[-1] > L:                                                                      # no longer than lead()
+                    keep = d <= L; end = np.array([np.interp(L, d, path[::-1][:, 0]), np.interp(L, d, path[::-1][:, 1])])
+                    path = np.vstack([end, path[::-1][keep][::-1]])
+        self._lead = (self.follow_margin, path); return path
+
+    def border_h(self, face=None):
+        """The head's own border where the genal spine leaves: its height above the edge floor, scale 1, read on the plate
+        without the spine just inside the side margin, from one to six root widths ahead of the genal angle (the border
+        stops short of the angle itself). Never under half the edge floor."""
+        key = repr(sorted((face or {}).items())) if isinstance(face, dict) else repr(face)
+        c = getattr(self, "_bh", None)
+        if c is not None and c[0] == key: return c[1]
+        p = self.piece; e_ = 0.6 * float(HC.face_of(face).get("rim", HC.RIM))
+        ring = self.ring; N = _normals(ring); i0 = int(np.argmin(np.hypot(ring[:, 0] - self.xg_d, ring[:, 1] - self.yg_d)))
+        back = ring[i0::-1]; arc = np.r_[0, np.cumsum(np.hypot(*np.diff(back, axis=0).T))]; use = (arc >= p.W) & (arc <= 6.0 * p.W)
+        q = (back - 0.03 * N[i0::-1])[use]
+        h = max(float(np.median(self.z(q[:, 0], q[:, 1], face, spine=False))) - e_, 0.5 * e_) if use.sum() >= 3 else 0.5 * e_
+        self._bh = (key, h); return h
+
+    def spine_field(self, x, y, face=None, full=False):
         """12 Nov 2026 -- ONE SURFACE for the genal spine and the head. The spine's ridge as a function of the plan point
         alone: its height above the shield's edge floor at (|x|, y), scale 1. The centreline is the piece's own, run on
         FORWARD into the head from the root (along the side border) for `lead`; there the ridge keeps the root's width and
         its crest fades out, so the border swells into the spine instead of the spine standing on the corner. The head's
         plate (z) and the piece's bands (piece_z) both read this, so they are the same surface where they meet. Returns
-        (height above the floor, the floor)."""
+        (height above the floor, the floor); full=True adds where the point lies across the spine (1 on its centreline, 0 at
+        its edge, negative beyond) and along it (0 at the root, negative ahead of it, inside the head)."""
         p = self.piece; e_ = 0.6 * float(HC.face_of(face).get("rim", HC.RIM))
         ax = np.abs(np.asarray(x, float)); y = np.broadcast_to(np.asarray(y, float), ax.shape)
-        if p is None: return np.zeros(ax.shape), e_
-        sk = np.asarray(p.skeleton, float); t0 = sk[1] - sk[0]; t0 = t0 / max(np.hypot(*t0), 1e-12)
-        lead = min(3.0 * p.W, 0.45 * self.L1)
-        pts = np.vstack([sk[0] - lead * t0, sk]); seg = np.hypot(*np.diff(pts, axis=0).T); sc = np.r_[0, np.cumsum(seg)] - lead
+        if p is None: return (np.zeros(ax.shape), e_, np.zeros(ax.shape), np.zeros(ax.shape)) if full else (np.zeros(ax.shape), e_)
+        sk = np.asarray(p.skeleton, float); lp = self.lead_path()
+        lead = float(np.hypot(*np.diff(lp, axis=0).T).sum())
+        pts = np.vstack([lp, sk[1:]]); seg = np.hypot(*np.diff(pts, axis=0).T); sc = np.r_[0, np.cumsum(seg)] - lead
         best_d = np.full(ax.shape, np.inf); best_s = np.zeros(ax.shape)
         for i in range(len(seg)):
             a = pts[i]; d = (pts[i + 1] - a) / max(seg[i], 1e-12)
@@ -535,7 +692,7 @@ class Shape:
         crest = crest * np.sqrt(np.clip(1 - np.clip((best_s - p.Ls) / max(Ltot - p.Ls, 1e-9), 0, 1) ** 2, 0, 1)) if Ltot > p.Ls + 1e-9 else crest
         t_ = np.clip(1 - best_d / hw, 0, 1)
         sect = (1 - gs) * np.sqrt(np.clip(1 - (1 - t_) ** 2, 0, 1)) + gs * t_ ** 0.75
-        return crest * sect, e_
+        return (crest * sect, e_, 1 - best_d / hw, best_s) if full else (crest * sect, e_)
 
     def _piece_section(self, x, y):
         """A brimmed head's genal piece (9 Nov 2026): the brim's profile from the combined outer margin (head + piece; see
@@ -560,6 +717,8 @@ class Shape:
         s = np.asarray(s, float); v = np.asarray(v, float)
         if not self.o["brim_w"] > 0:                                # 12 Nov 2026: every band reads the one surface
             G, e0 = self.spine_field(x, y, face)
+            if self.clear_root and name == "web":                            # genal_one: the web a flat plate at the edge floor (the strip alone
+                return np.full(np.shape(s), e0 + self.level(face))   # carries the ridge), or at the level (genal_flat)
             return (e0 + G) * (0.9 if name == "web" else 1.0)          # the web a shade under the spine's strip: two equal surfaces unioned left a ragged seam
         e_ = 0.6 * float(HC.face_of(face).get("rim", HC.RIM))                # 9 Nov 2026: the shield's edge floor follows the face's
         if name in ("root", "web") and not self.o["brim_w"] > 0: return np.full(np.shape(s), e_ + 0.15)   # rim (it was HC.RIM: a 0.9-unit plinth under every spine,

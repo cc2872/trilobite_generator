@@ -10,6 +10,8 @@
   "outline": {
    "front_point": 0.07,
    "genal_angle": -6.0,
+   "genal_flat": 0.43,
+   "genal_one": 1,
    "length": 0.86,
    "notch": 0.4,
    "point_w": 0.28,

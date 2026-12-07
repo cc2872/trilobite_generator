@@ -36,6 +36,7 @@
    "genal_web_round": 0.8,
    "length": 1.92,
    "notch": 0.18,
+   "rear_fall": 0.5,
    "rear_taper": 0.16,
    "side": 0.1,
    "widest": 0.4,
