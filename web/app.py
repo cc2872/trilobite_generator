@@ -119,7 +119,7 @@ def _iso_key(P, head=None, body=None):
     if isinstance(h, dict): return schema.param_hash(P) + f"-h-custom-{h['id']}{b}-" + SHAPED_SIG
     return schema.param_hash(P) + ("-i" + ISOPOD_SIG if h is None else f"-h-{h}-" + SHAPED_SIG) + b
 
-def _build_isopod(P, folder, head=None, body_spec=None, preview=False):
+def _build_isopod(P, folder, head=None, body_spec=None, preview=False, print_prep=False):
     """Build the isopod model at print mm: isopod body + ball joints + either the crescent on the isopod head piece
     (head None) or a head style drawn on its own silhouette (3 Oct 2026). The style's outline and sculpt keys are
     build options; P is used as given (the page applies a style's parameter values to P when it is picked, so the
@@ -138,14 +138,14 @@ def _build_isopod(P, folder, head=None, body_spec=None, preview=False):
     names = ["head"] + [f"seg{i}" for i in range(len(pieces) - 2)] + ["tail"]
     pivots = [[float(y / s), float(z / s)] for (y, z) in PV]    # per-joint pivot (y, z) in print mm, for the viewer's pose
     opened = None
-    if not preview:                                             # 27 Nov 2026: no two pieces closer than the joint's own gap (isopod_model/clearance.py)
-        try:
+    if not preview and print_prep:                             # 8 Dec 2026: the clearance cut (open_tight) is slow (minutes), so it is deferred to the STL
+        try:                                                    # download (api_stl runs it on the cached pieces); the interactive build skips it
             import clearance as CL
             pieces, opened = CL.open_tight(pieces, names, IBODY.ISO_CLEAR * float(K.get("kit", 1.0)))
         except Exception as ex: opened = dict(error=str(ex)[:160])
     catch = None
-    if not preview and len(pieces) > 1:                         # 27 Nov 2026: how much lip holds each joint (clearance.catches)
-        try:
+    if not preview and print_prep and len(pieces) > 1:         # 8 Dec 2026: catches is the other time pig (it slides every joint six ways until it collides, so it
+        try:                                                    # scales with joint count -- minutes on a long animal) and is only a report, so it too is off the build
             import clearance as CL
             catch = CL.catches(pieces, pivots, float(K.get("kit", 1.0)))
         except Exception as ex: catch = None; print("[catch] not measured:", str(ex)[:160], flush=True)
@@ -174,7 +174,7 @@ def _build_isopod(P, folder, head=None, body_spec=None, preview=False):
     cut = {k: v for k, v in dropped.items() if v > 20.0}                  # more than debris: the clearances severed anatomy (parts overlapped)
     gap_min = (opened or {}).get("min_gap"); gap_ok = gap_min is None or gap_min >= 0.85 * IBODY.ISO_CLEAR * kit   # the ball swept by an icosphere: 0.95 of the gap is the cut's floor
     checks = dict(print_valid=all(p["watertight"] and p["bodies"] == 1 for p in out) and not touching and not cut and gap_ok, min_gap_mm=gap_min, catch=catch,
-                  notes=_size_notes(pieces, kit, ri) + _gap_notes(opened, IBODY.ISO_CLEAR * kit) + (__import__("clearance").catch_notes(catch, names) if catch else []) + [f"{t['a']} and {t['b']} touch at rest: {t['mm3']} mm3" for t in touching]
+                  notes=_size_notes(pieces, kit, ri) + (_gap_notes(opened, IBODY.ISO_CLEAR * kit) if opened else ["joint clearances are cut when you download the STL (adds ~1-2 min the first time)"]) + (__import__("clearance").catch_notes(catch, names) if catch else []) + [f"{t['a']} and {t['b']} touch at rest: {t['mm3']} mm3" for t in touching]
                         + [f"free {n}" for n in (getattr(IBODY, "ROWS_INFO", {}) or {}).get("free_notes", [])]
                         + [f"spine audit: {n}" for n in getattr(IBODY, "LAST_AUDIT", [])]
                         + [f"{names[k]}: {v / s ** 3:.1f} mm3 below the bed cut off" for k, v in getattr(IBODY, "LAST_BED_CUT", {}).items() if v / s ** 3 > 0.05]
@@ -1103,6 +1103,12 @@ def api_stl(key):
         idx = [k for k, p in enumerate(man["parts"]) if "error" not in p]
         meshes = [trimesh.load(os.path.join(folder, f"{man['parts'][k]['name']}.stl")) for k in idx]
         if man.get("joint") == "isopod":
+            try:                                                           # 8 Dec 2026: the clearance cut is deferred from the build to here -- run it on the cached pieces now
+                import clearance as CL
+                kit = float(man.get("kinematics", {}).get("kit", 1.0))
+                names_ = [p["name"] for p in man["parts"] if "error" not in p]
+                meshes, _ = CL.open_tight(meshes, names_, _isopod_body().ISO_CLEAR * kit)
+            except Exception as ex: print("[stl] clearance cut skipped:", str(ex)[:160], flush=True)
             whole = trimesh.util.concatenate(meshes)                       # isopod parts are already in one frame at print mm
         else:
             JM = joints.get(man.get("joint", "pin"))
