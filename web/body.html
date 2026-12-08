@@ -17,7 +17,7 @@
 <style>
   :root{--bg:#000;--ink:#fff;--mid:#9a9a9a;--line:#262626;--soft:#141414;--accent:#f6704f;--accent-dim:#7a3326;
  --mono:"IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace;--sans:"IBM Plex Sans",system-ui,"Helvetica Neue",Arial,sans-serif}
-  :root[data-theme=light]{--bg:#f7f6f3;--ink:#1a1a1a;--mid:#6b6b6b;--line:#d8d6d1;--soft:#ececea;--accent:#d8552f;--accent-dim:#e8c3b5}   /* 24 Nov 2026: soft-paper light mode */
+  :root[data-theme=light]{--bg:#ffffff;--ink:#1a1a1a;--mid:#6b6b6b;--line:#e3e3e3;--soft:#f2f2f2;--accent:#d8552f;--accent-dim:#e8c3b5}   /* 7 Dec 2026: pure-white light mode */
   *{box-sizing:border-box}
   html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:12px;overflow:hidden;-webkit-font-smoothing:antialiased}
   body{display:grid;grid-template-columns:284px 1fr;height:100%}
@@ -186,7 +186,7 @@ new p5(s=>{
   const X=x=>ox+x*px, Y=y=>oy+y*px;
   // 24 Nov 2026: ink/ground follow the light/dark switch (near-black on paper, else white on black); orange stays.
   let INK=255, BG=0;
-  function themeColors(){ const L=window.TriloTheme&&window.TriloTheme.isLight(); INK=L?26:255; BG=L?247:0; }
+  function themeColors(){ const L=window.TriloTheme&&window.TriloTheme.isLight(); INK=L?26:255; BG=L?255:0; }
   themeColors();
   window.TriloTheme && window.TriloTheme.onChange(()=>{ themeColors(); try{ s.redraw(); }catch(_){} });
   function hair(a,w=1){ s.stroke(INK,a); s.strokeWeight(w); s.noFill(); }

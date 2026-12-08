@@ -15,7 +15,7 @@
 -->
 <style>
   :root{ --bg:#000; --ink:#fff; --mid:#9a9a9a; --dim:#5a5a5a; --line:#262626; --you:#f6704f; }
-  :root[data-theme=light]{ --bg:#f7f6f3; --ink:#1a1a1a; --mid:#6b6b6b; --dim:#9a9a9a; --line:#d8d6d1; --you:#d8552f; }   /* 24 Nov 2026: soft-paper light mode */
+  :root[data-theme=light]{ --bg:#ffffff; --ink:#1a1a1a; --mid:#6b6b6b; --dim:#9a9a9a; --line:#e3e3e3; --you:#d8552f; }   /* 7 Dec 2026: pure-white light mode */
   *{ box-sizing:border-box; }
   html,body{ margin:0; height:100%; background:var(--bg); color:var(--ink); font-family:"Helvetica Neue",Helvetica,Arial,sans-serif; }
   #app{ display:grid; grid-template-columns:minmax(0,1fr) minmax(340px,38%); height:100vh; }
@@ -141,7 +141,7 @@ const stage = $("stage");
 // box, the pick-origin ring) go near-black so they read on paper. Grey lines and the viridis cloud read on both.
 const LIGHT = () => !!(window.TriloTheme && window.TriloTheme.isLight());
 const ink3 = () => (LIGHT() ? 0x1a1a1a : 0xffffff);
-const paper3 = () => (LIGHT() ? 0xf7f6f3 : 0x000000);
+const paper3 = () => (LIGHT() ? 0xffffff : 0x000000);
 const fossilCols = () => D.fossils.flatMap(f => f.drawn ? [0.32, 0.32, 0.32] : (LIGHT() ? [0.1, 0.1, 0.1] : [1, 1, 1]));
 const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.setClearColor(paper3(), 1); stage.prepend(renderer.domElement);

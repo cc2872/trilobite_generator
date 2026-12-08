@@ -12,7 +12,7 @@
   :root{--bg:#000000;--ink:#ffffff;--mid:#9a9a9a;--line:#262626;--soft:#141414;--regfill:#0b0b0b;
  --accent:#f6704f;--accent-dim:#7a3326;   /* magma-derived, used sparingly on active/primary states */
  --mono:"IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace;--sans:"IBM Plex Sans",system-ui,"Helvetica Neue",Arial,sans-serif}
-  :root[data-theme=light]{--bg:#f7f6f3;--ink:#1a1a1a;--mid:#6b6b6b;--line:#d8d6d1;--soft:#ececea;--regfill:#edece9;--accent:#d8552f;--accent-dim:#e8c3b5}   /* 24 Nov 2026: soft-paper light mode */
+  :root[data-theme=light]{--bg:#ffffff;--ink:#1a1a1a;--mid:#6b6b6b;--line:#e3e3e3;--soft:#f2f2f2;--regfill:#ededed;--accent:#d8552f;--accent-dim:#e8c3b5}   /* 7 Dec 2026: pure-white light mode */
   *{box-sizing:border-box}
   html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font-family:var(--sans);overflow:hidden;font-size:12px;-webkit-font-smoothing:antialiased}
   /* instrument data reads in mono; descriptive text stays sans */
@@ -765,18 +765,25 @@ const fillMat=new THREE.MeshBasicMaterial({color:0x000000,polygonOffset:true,pol
 const inkLine=new THREE.LineBasicMaterial({color:0xffffff,transparent:true,opacity:0.9});
 const faintLine=new THREE.LineBasicMaterial({color:0xffffff,transparent:true,opacity:0.18});
 const shaded=new THREE.MeshStandardMaterial({vertexColors:true,roughness:0.78,metalness:0.0});   // the Relief look: per-vertex colormap by height
-// 24 Nov 2026: light/dark viewer. Paper ground + near-black ink in light; the blueprint fill becomes paper and its
-// feature edges go dark (edges are cloned per part, so recolour the ones already on screen too).
-const PAPER3D=0xf7f6f3, INK3D=0x1a1a1a;
-const bg3dHex=()=>(window.TriloTheme&&TriloTheme.isLight())?PAPER3D:0x000000;
-const gridHex=()=>(window.TriloTheme&&TriloTheme.isLight())?[0xcfcdc8,0xe4e2dd]:[0x2a2a2a,0x161616];
+// 7 Dec 2026: light mode is a plain lit STL viewer -- a grey shaded solid (realistic shading from the scene lights),
+// white ground, no wireframe. Dark mode keeps the blueprint look (flat-black fill + white feature edges). The grey
+// material is MeshStandard so the lights model its form; fillMat is MeshBasic (flat), so it stays a silhouette on black.
+const greyMat=new THREE.MeshStandardMaterial({color:0xbdbdbd,roughness:0.72,metalness:0.0});
+const WHITE3D=0xffffff;
+const isLight3d=()=>!!(window.TriloTheme&&TriloTheme.isLight());
+const bg3dHex=()=>isLight3d()?WHITE3D:0x000000;
+const gridHex=()=>isLight3d()?[0xdddddd,0xeeeeee]:[0x2a2a2a,0x161616];
 function makeGrid(){ const [a,b]=gridHex(); const g=new THREE.GridHelper(400,40,a,b); g.position.y=-0.5; return g; }
-function apply3dTheme(){ const L=(window.TriloTheme&&TriloTheme.isLight());
-  fillMat.color.set(L?PAPER3D:0x000000); inkLine.color.set(L?INK3D:0xffffff); faintLine.color.set(L?INK3D:0xffffff);   // future clones
-  if(!threeReady) return;
+function blueprintFill(){ return isLight3d()?greyMat:fillMat; }                 // the "Blueprint" look's fill: grey+lit in light, flat black in dark
+function applyLookMats(){ const L=isLight3d();                                   // fill material + edge visibility for every part, per look + theme
+  for(const g of Object.values(partMeshes)){
+    g.getObjectByName('fill').material = (look==='blueprint' ? blueprintFill() : reliefMat());
+    const e=g.getObjectByName('edges'), f=g.getObjectByName('faint');
+    if(e) e.visible = !L;                                                        // no wireframe in the light (realistic shaded) view
+    if(f) f.visible = (look==='blueprint' && !L); } }
+function apply3dTheme(){ if(!threeReady) return;
   scene.background=new THREE.Color(bg3dHex()); scene.remove(grid); grid=makeGrid(); scene.add(grid);
-  for(const g of Object.values(partMeshes)){ const e=g.getObjectByName('edges'), f=g.getObjectByName('faint'); if(e) e.material.color.set(L?INK3D:0xffffff); if(f) f.material.color.set(L?INK3D:0xffffff); }
-  dirty3d=true; }
+  applyLookMats(); dirty3d=true; }
 window.TriloTheme && TriloTheme.onChange(()=>{ themeConsts(); apply3dTheme();   // live toggle: recolour the map/icons (CSS flips the rest), re-backdrop the
   try{ redraw(); }catch(_){}                                                    // viewer, and redraw the blueprint sheet dark-on-paper (or back)
   if(mode==='sheet' && $('sheet').getAttribute('src')) sheet(); });
@@ -865,10 +872,10 @@ function init3d(){ if(threeReady) return; threeReady=true; const view=$('stage3d
   apply3dTheme(); }
 // 25 Oct 2026: a part shows as its mesh at once; its edge lines (two EdgesGeometry passes over 100k+ triangles each, the
 // slowest thing the viewer did, before anything was on screen) are added afterwards, one part per idle slice
-function partGroup(geo){ const g=new THREE.Group(); const m=new THREE.Mesh(geo, look==='blueprint'?fillMat:reliefMat()); m.name='fill'; g.add(m); return g; }
-function addEdges(g, gen){ if(gen!==loadGen||g.getObjectByName('edges')) return; dirty3d=true; const geo=g.getObjectByName('fill').geometry;
-  const e1=new THREE.LineSegments(new THREE.EdgesGeometry(geo,24), inkLine.clone()); e1.name='edges'; g.add(e1);
-  const e2=new THREE.LineSegments(new THREE.EdgesGeometry(geo,8), faintLine.clone()); e2.name='faint'; e2.visible=(look==='blueprint'); g.add(e2); window.__edges=(window.__edges||0)+1; }
+function partGroup(geo){ const g=new THREE.Group(); const m=new THREE.Mesh(geo, look==='blueprint'?blueprintFill():reliefMat()); m.name='fill'; g.add(m); return g; }
+function addEdges(g, gen){ if(gen!==loadGen||g.getObjectByName('edges')) return; dirty3d=true; const geo=g.getObjectByName('fill').geometry; const L=isLight3d();
+  const e1=new THREE.LineSegments(new THREE.EdgesGeometry(geo,24), inkLine.clone()); e1.name='edges'; e1.visible=!L; g.add(e1);
+  const e2=new THREE.LineSegments(new THREE.EdgesGeometry(geo,8), faintLine.clone()); e2.name='faint'; e2.visible=(look==='blueprint'&&!L); g.add(e2); window.__edges=(window.__edges||0)+1; }
 const idle=f=>setTimeout(f,30);                                            // a plain timer: the render loop never leaves idle time for requestIdleCallback
 function disposeAll(){ root.traverse(o=>{ if(o.geometry) o.geometry.dispose(); if(o.material&&o.material!==fillMat&&o.material.dispose&&o.name!=='fill') o.material.dispose(); }); root.clear(); partMeshes={}; }   // the old animal's buffers were never freed
 let loadGen=0; let dirty3d=true;
@@ -876,7 +883,7 @@ function setLook(l){ look=l; [...$('look').children].forEach(s=>s.classList.togg
   scene.background=new THREE.Color(bg3dHex());                                 // paper in light mode, else black (the colormap glows on black)
   stopRainbow();                                                              // leaving Relief (or re-entering) always restarts clean
   if(l!=='blueprint'){ if(cmap==='rainbow') startRainbow(); else colorParts(); }
-  for(const g of Object.values(partMeshes)){ g.getObjectByName('fill').material=(l==='blueprint'?fillMat:reliefMat()); const e=g.getObjectByName('edges'), f=g.getObjectByName('faint'); if(e) e.visible=true; if(f) f.visible=(l==='blueprint'); }   // white feature edges in both looks: the Relief keeps a blueprint outline over the colormap
+  applyLookMats();                                                            // fill material + edge visibility per look + theme (grey lit in light, blueprint in dark)
   scene.remove(grid); grid=makeGrid(); scene.add(grid); updateRbCtl(); }
 $('look').onclick=e=>{ if(e.target.dataset.look) setLook(e.target.dataset.look); };
 async function load3d(man, keepView){ init3d();
