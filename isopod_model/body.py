@@ -62,7 +62,13 @@ def _grid_step(step, w, h, max_points=HEAD_MAX_POINTS):
     for a giant one (a 600 mm head at 0.25 mm was 5.8 M rays: out of memory in the head, before any part)."""
     n = (w / step + 1) * (h / step + 1)
     return step if n <= max_points else math.sqrt(w * h / max_points)
-GRID = {"head": (241, 121), "seg": (161, 61), "tail": (241, 121)}
+# 8 Dec 2026: the thoracic segments are smooth plates far from the joints (fixed-resolution ball/socket assets) and the
+# eyes (their own solids), and there are many of them. Their grid was 161x61, ~3x the REF_NU=53 reference the shape is
+# defined on; the smoothing length auto-scales with density (mesh.sample_grid), so a coarser segment grid drops triangles
+# WITHOUT changing the plate's shape. Head and tail stay fine (eyes, sutures, horns, pygidial ribs). Measured A/B on a
+# default animal: ~-57% segment triangles (-23% overall, 503k->386k), ~20% faster full build (111s->88s), still
+# watertight, joints/eyes unchanged, segments visually smooth.
+GRID = {"head": (241, 121), "seg": (101, 41), "tail": (241, 121)}
 
 # the isopod's middle-bottom (asset mm, the asset's work frame: midline x = 0, bed z = 0)
 ISO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets", "isopod", "giant_isopod_main_itbefred.stl")
