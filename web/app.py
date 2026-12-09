@@ -1091,6 +1091,73 @@ def api_sheet():
         blueprint.sheet(flat, P, m, png, enrolled=enrolled, cmap=cmap, light=light)
     return jsonify(url=f"/files/{key}/sheet_{tag}_{cmap}{lt}.png", measured=bool(meas))
 
+def _cleared_pieces(folder, man):
+    """The build's isopod pieces with the joint-clearance cut (clearance.open_tight) applied, cached as <name>.cut.stl
+    and reused. 8 Dec 2026: the cut is slow (~1 min) and is deferred off the interactive build; it runs HERE (download /
+    coupon), once, under LOCK (the box has one job's worth of RAM). The download STL and the coupon both read these, so
+    the coupon matches the print. Returns (pieces, names, report). RAISES on failure -- the caller must refuse rather
+    than serve an un-cut (welded) print."""
+    import trimesh
+    parts = [p for p in man["parts"] if "error" not in p]
+    names = [p["name"] for p in parts]
+    cut_paths = [os.path.join(folder, p["name"] + ".cut.stl") for p in parts]
+    rep_path = os.path.join(folder, "cleared.json")
+
+    def _load():
+        pieces = [trimesh.load(cp, process=False) for cp in cut_paths]
+        rep = json.load(open(rep_path)) if os.path.exists(rep_path) else None
+        return pieces, names, rep
+
+    if all(os.path.exists(cp) for cp in cut_paths):
+        return _load()
+    with LOCK:                                                              # one cut at a time (RAM); recheck in case another request just did it
+        if all(os.path.exists(cp) for cp in cut_paths):
+            return _load()
+        import clearance as CL
+        raw = [trimesh.load(os.path.join(folder, p["name"] + ".stl")) for p in parts]
+        kit = float(man.get("kinematics", {}).get("kit", 1.0))
+        pieces, rep = CL.open_tight(raw, names, _isopod_body().ISO_CLEAR * kit)
+        for cp, m in zip(cut_paths, pieces):                                # cache each cut piece (atomic), unchanged ones included
+            tmp = cp + ".part"; m.export(tmp, file_type="stl"); os.replace(tmp, cp)
+        json.dump(rep, open(rep_path, "w"), default=str)
+        _record_clearance_validity(folder, man, rep, _isopod_body().ISO_CLEAR * kit)   # the gap/severed checks now live at download (see note)
+    return pieces, names, rep
+
+
+def _record_clearance_validity(folder, man, rep, gap):
+    """8 Dec 2026: the gap and severed-anatomy checks read the clearance result. That result is now produced only at
+    download (open_tight above), so these checks no longer run at build time and the manifest's print_valid went up
+    WITHOUT them. Fold them in here and rewrite the manifest, so the badge tells the truth once the cut has run."""
+    pr = dict(man.get("print") or {})
+    gap_min = (rep or {}).get("min_gap")
+    gap_ok = gap_min is None or gap_min >= 0.85 * gap
+    tight = [f"{p['a']} and {p['b']} stay {p['was']:.2f} mm apart: the clearance could not open them" for p in (rep or {}).get("pairs", []) if not p.get("gave")]
+    pr["min_gap_mm"] = gap_min
+    pr["clearance_ran"] = True                                              # the badge can say the cut + its checks have run
+    pr["print_valid"] = bool(pr.get("print_valid")) and gap_ok and not tight
+    notes = [n for n in pr.get("notes", []) if not n.startswith("joint clearances are cut when you download")]
+    pr["notes"] = notes + _gap_notes(rep, gap) + tight
+    man["print"] = pr
+    tmp = os.path.join(folder, "manifest.json.part"); json.dump(man, open(tmp, "w"), default=str); os.replace(tmp, os.path.join(folder, "manifest.json"))
+
+
+@app.get("/api/stl/<key>/prepare")
+def api_stl_prepare(key):
+    """8 Dec 2026: run the slow joint-clearance cut behind a keepalive, so the browser's download GET (which cannot carry
+    keepalive spaces -- it is a binary file) then finds the cut cached and returns at once, under the tunnel's ~100 s.
+    The page calls this before GET /api/stl/<key>. {ready: true} | {error}."""
+    if not _CACHE_KEY.fullmatch(key) or not os.path.exists(os.path.join(CACHE, key, "manifest.json")): return jsonify(error="no such build"), 404
+    folder = os.path.join(CACHE, key); man = json.load(open(os.path.join(folder, "manifest.json")))
+    if man.get("joint") != "isopod": return jsonify(ready=True)             # only the isopod model has a deferred cut
+    def work():
+        try:
+            _cleared_pieces(folder, man)
+            return 200, json.dumps(dict(ready=True))
+        except Exception as ex:
+            return 500, json.dumps(dict(error=f"the joint-clearance cut failed; this print would be welded shut: {str(ex)[:160]}"))
+    return _keepalive(work)
+
+
 @app.get("/api/stl/<key>")
 def api_stl(key):
     """One combined flat STL of the cached build — the download."""
@@ -1103,12 +1170,10 @@ def api_stl(key):
         idx = [k for k, p in enumerate(man["parts"]) if "error" not in p]
         meshes = [trimesh.load(os.path.join(folder, f"{man['parts'][k]['name']}.stl")) for k in idx]
         if man.get("joint") == "isopod":
-            try:                                                           # 8 Dec 2026: the clearance cut is deferred from the build to here -- run it on the cached pieces now
-                import clearance as CL
-                kit = float(man.get("kinematics", {}).get("kit", 1.0))
-                names_ = [p["name"] for p in man["parts"] if "error" not in p]
-                meshes, _ = CL.open_tight(meshes, names_, _isopod_body().ISO_CLEAR * kit)
-            except Exception as ex: print("[stl] clearance cut skipped:", str(ex)[:160], flush=True)
+            try:                                                           # 8 Dec 2026: the clearance cut is deferred from the build to here (cached, under LOCK)
+                meshes, _, _ = _cleared_pieces(folder, man)
+            except Exception as ex:                                        # a failed cut would ship a WELDED print -- refuse it, do not serve the un-cut mesh
+                return jsonify(error=f"the joint-clearance cut failed, so this print would be welded shut; rebuild or adjust this animal ({str(ex)[:160]})"), 500
             whole = trimesh.util.concatenate(meshes)                       # isopod parts are already in one frame at print mm
         else:
             JM = joints.get(man.get("joint", "pin"))
@@ -1134,8 +1199,11 @@ def api_coupon(key):
     flat = os.path.join(folder, "coupon.stl")
     if not os.path.exists(flat):
         import trimesh, coupon as CP
-        parts = [p for p in man["parts"] if "error" not in p][:3]
-        try: cut = CP.coupon([trimesh.load(os.path.join(folder, p["name"] + ".stl")) for p in parts], man["kinematics"]["pivots"], float(man["kinematics"].get("kit", 1.0)))
+        try:                                                               # 8 Dec 2026: cut the coupon from the CLEARED pieces (same open_tight cut as the print), not the raw build
+            pieces, _, _ = _cleared_pieces(folder, man)
+        except Exception as ex:
+            return jsonify(error=f"the joint-clearance cut failed, so a coupon would not match the print: {str(ex)[:160]}"), 500
+        try: cut = CP.coupon(pieces[:3], man["kinematics"]["pivots"], float(man["kinematics"].get("kit", 1.0)))
         except ValueError as ex: return jsonify(error=str(ex)), 400
         tmp = flat + ".part"; trimesh.util.concatenate(cut).export(tmp, file_type="stl"); os.replace(tmp, flat)
     return send_file(flat, as_attachment=True, download_name=f"trilobite_{key[:10]}_coupon.stl")

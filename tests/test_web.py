@@ -54,3 +54,34 @@ def test_build_with_a_head_style(c):
     P = c.get("/api/preset/proetida?raw=1").get_json(); P["segCount"] = 4
     m = c.post("/api/build", json={"P": P, "joint": "isopod", "head": "phacops"}).get_json()
     assert m["head"] == "phacops" and len(m["parts"]) == 6 and all(p["bodies"] == 1 and p["watertight"] for p in m["parts"])
+
+
+def test_download_runs_clearance_cut_coupon_and_refuses_on_failure(c, monkeypatch):
+    """8 Dec 2026: the joint-clearance cut is deferred to the download. It must run there (cached, gap checks folded into
+    the badge), the coupon must be cut from the SAME cleared pieces, and a failed cut must REFUSE -- never ship a welded print."""
+    P = c.get("/api/preset/proetida?raw=1").get_json(); P["segCount"] = 4
+    m = c.post("/api/build", json={"P": P, "joint": "isopod"}).get_json()
+    key = m["key"]; folder = os.path.join(A.CACHE, key)
+    names = [p["name"] for p in m["parts"] if "error" not in p]
+    # at build time the cut has NOT run: the badge says so, not that it passed the gap checks
+    assert not m["print"].get("clearance_ran") and any("downloaded" in n or "download the STL" in n for n in m["print"]["notes"])
+
+    # refuse FIRST, while nothing is cached: a failing cut must 500 (never ship an un-cut, welded print), for stl and coupon both
+    import clearance as CL
+    def boom(*a, **k): raise RuntimeError("clearance exploded")
+    monkeypatch.setattr(CL, "open_tight", boom)
+    r = c.get(f"/api/stl/{key}"); assert r.status_code == 500 and "welded" in r.get_json()["error"]
+    r = c.get(f"/api/coupon/{key}"); assert r.status_code == 500
+    assert not os.path.exists(os.path.join(folder, "flat.stl")) and not os.path.exists(os.path.join(folder, "cleared.json"))
+    monkeypatch.undo()                                                       # restore the real open_tight
+
+    # prepare runs the real cut behind the keepalive; the cleared pieces + report land on disk and the manifest is updated
+    r = c.get(f"/api/stl/{key}/prepare"); assert r.status_code == 200 and r.get_json()["ready"] is True
+    assert all(os.path.exists(os.path.join(folder, n + ".cut.stl")) for n in names)
+    assert os.path.exists(os.path.join(folder, "cleared.json"))
+    man2 = json.load(open(os.path.join(folder, "manifest.json")))
+    assert man2["print"]["clearance_ran"] is True and "min_gap_mm" in man2["print"]
+
+    # the download STL and the coupon both serve, from the cleared pieces
+    r = c.get(f"/api/stl/{key}"); assert r.status_code == 200 and len(r.data) > 0
+    r = c.get(f"/api/coupon/{key}"); assert r.status_code == 200 and len(r.data) > 0
