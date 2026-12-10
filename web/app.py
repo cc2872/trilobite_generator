@@ -230,6 +230,96 @@ def _builder_watchdog():
 threading.Thread(target=_builder_watchdog, daemon=True).start()
 @app.errorhandler(BuilderBusy)
 def _builder_busy(_e): return jsonify(error=str(_e) or "the builder is busy; try again in a moment", busy=True), 503   # synchronous endpoints (sheet, measure, coupon, stl); the keepalive build handles it itself
+
+# ---- the build manager (10 Dec 2026): several isopod builds at once, each in its own worker process (web/build_worker.py).
+# Separate processes because the build keeps state in module globals (two in one process would corrupt each other), and
+# because a worker can be killed to cancel cleanly. BUILD_SLOTS run concurrently; a duplicate of a build already running
+# WAITS for it (single-flight) rather than starting another; a build nobody is polling for ~NO_POLL_CANCEL_S, with no
+# waiter, is killed and its partial folder removed (the manifest is written by the worker only on success -> save-on-finish).
+import subprocess
+BUILD_SLOTS = int(os.environ.get("TRILO_BUILD_SLOTS", "8"))
+BUILD_CUTTER_WORKERS = os.environ.get("TRILO_WORKERS", "2")       # per-build cutter pool (cores // slots on the box); passed to each worker
+NO_POLL_CANCEL_S = 30
+MAX_SLOT_WAITERS = BUILD_SLOTS                                    # bound the queue behind full slots; beyond -> busy
+_build_slots = threading.BoundedSemaphore(BUILD_SLOTS)
+_builds = {}                                                     # key -> {proc, folder, started, last_poll, waiters, token}
+_builds_lock = threading.Lock()
+_slot_waiters = 0
+def _note_poll(key):
+    with _builds_lock:
+        b = _builds.get(key)
+        if b: b["last_poll"] = time.time()
+def builds_status():
+    with _builds_lock:
+        return [dict(key=k, held_s=round(time.time()-b["started"],1), idle_s=round(time.time()-b["last_poll"],1), waiters=b["waiters"]) for k, b in _builds.items()]
+def _relay_worker(proc, folder, token):
+    """Forward the worker's live.jsonl into GROW[token] while it builds, so /api/live serves the events unchanged."""
+    live_path = os.path.join(folder, "live.jsonl"); seen = 0
+    while True:
+        alive = proc.poll() is None
+        try:
+            if token and os.path.exists(live_path):
+                lines = open(live_path, encoding="utf-8").read().splitlines()
+                for ln in lines[seen:]:
+                    try:
+                        e = json.loads(ln); ev = e.pop("ev"); e.pop("seq", None); e.pop("t", None); GROW.event(token, ev, **e)
+                    except Exception: pass
+                seen = len(lines)
+        except Exception: pass
+        if not alive: return
+        time.sleep(0.3)
+def run_isopod_build(key, folder, jobspec, token, notes):
+    """Build key in a worker process; return (status, manifest_text). Single-flight + slot cap + relay + save-on-finish."""
+    global _slot_waiters
+    manifest = os.path.join(folder, "manifest.json")
+    if token: GROW.start(token, key); GROW.event(token, "queued")   # the page shows "waiting for the builder" until a worker picks it up
+    if os.path.exists(manifest):                                    # built meanwhile
+        if token: GROW.event(token, "cached")
+        return 200, open(manifest, encoding="utf-8").read()
+    with _builds_lock: existing = _builds.get(key); existing and existing.__setitem__("waiters", existing["waiters"] + 1)
+    if existing is not None:                                        # single-flight: wait for the build already running, then serve it
+        try: existing["proc"].wait()
+        finally:
+            with _builds_lock:
+                b = _builds.get(key)
+                if b: b["waiters"] -= 1
+        if os.path.exists(manifest):
+            if token: GROW.event(token, "cached")                   # our own page replays from the finished manifest
+            return 200, open(manifest, encoding="utf-8").read()
+        return 500, json.dumps(dict(key=key, parts=[], error="the build this request joined did not finish"))
+    with _builds_lock:
+        if _slot_waiters >= MAX_SLOT_WAITERS: raise BuilderBusy("the builder is at capacity — try again in a moment")
+        _slot_waiters += 1
+    try: got = _build_slots.acquire(timeout=LOCK_WAIT_S)
+    finally:
+        with _builds_lock: _slot_waiters -= 1
+    if not got: raise BuilderBusy("the builder is busy with other animals right now — try again in a moment")
+    os.makedirs(folder, exist_ok=True); jf = os.path.join(folder, "_job.json")
+    json.dump(dict(jobspec, folder=folder, key=key, notes=notes), open(jf, "w"), default=str)
+    env = dict(os.environ, TRILO_WORKERS=str(BUILD_CUTTER_WORKERS))
+    proc = subprocess.Popen([sys.executable, os.path.join(ROOT, "web", "build_worker.py"), jf], env=env)
+    with _builds_lock: _builds[key] = dict(proc=proc, folder=folder, started=time.time(), last_poll=time.time(), waiters=0, token=token)
+    try: _relay_worker(proc, folder, token)
+    finally:
+        _build_slots.release()
+        with _builds_lock: _builds.pop(key, None)
+    if proc.returncode == 0 and os.path.exists(manifest):
+        _evict(); return 200, open(manifest, encoding="utf-8").read()
+    err = "build failed"
+    try: err = json.load(open(os.path.join(folder, "error.json"))).get("error", err)
+    except Exception: pass
+    shutil.rmtree(folder, ignore_errors=True)                     # failed/killed: leave nothing to serve
+    return 500, json.dumps(dict(key=key, parts=[], error=err))
+def _build_reaper():
+    while True:
+        time.sleep(5); now = time.time()
+        for key, b in list(_builds.items()):
+            with _builds_lock: stale = (now - b["last_poll"] > NO_POLL_CANCEL_S) and b["waiters"] <= 0 and b["token"]
+            if stale and b["proc"].poll() is None:
+                print(f"[reaper] no poll for {key} in {int(now-b['last_poll'])}s, no waiter — cancelling the build", flush=True)
+                try: b["proc"].kill()
+                except Exception: pass
+threading.Thread(target=_build_reaper, daemon=True).start()
 MEASURED = {}                    # param hash -> last instrument result (so the sheet can carry the reading and the enrolled pose)
 PROGRESS = {"done": 0, "total": 0}   # parts finished in the build now running; the page polls it for its loading count
                                      # (one build at a time, held by LOCK, so a single global is enough)
@@ -772,7 +862,7 @@ def api_head_diagram():
 def loading_gif(): return send_file(os.path.join(ROOT, "web", "loading.gif"))
 
 @app.get("/api/progress")
-def api_progress(): return jsonify(dict(PROGRESS, builder=builder_status()))   # done/total of the running build + what holds the builder, since when, how many waiting
+def api_progress(): return jsonify(dict(PROGRESS, builder=builder_status(), builds=builds_status()))   # legacy done/total + the single-lock holder + the concurrent build manager's active jobs (key, held_s, idle_s, waiters)
 
 # eye configurations offered as a single dropdown in the head cell, built from the schema's own CHARACTERS bundles
 EYE_TYPES = ["holochroalEyes", "schizochroalEyes", "pelagicEyes", "stalkedEyes", "eyesLost"]
@@ -989,33 +1079,12 @@ def api_build():
             PROGRESS.update(done=n_parts); return send_file(manifest)
         if body.get("peek"): return jsonify(pending=True)          # 25 Oct 2026: the viewer asks first; a cached build is shown at once, no preview
         def work():
-            """The build itself -> (HTTP status, the manifest's JSON text)."""
+            """The build itself -> (HTTP status, the manifest's JSON text); built in a worker process (the build manager)."""
             live = body.get("live") if (GROW.valid(body.get("live")) and not preview) else None   # 10 Dec 2026: /grow watches this build (web/grow.py)
-            if live: GROW.start(live, key); GROW.event(live, "queued")    # seen at once, so the page can say it waits for the builder
-            with builder_lock(label="build " + key):
-                if os.path.exists(manifest):                       # built while we waited: the page replays it from the manifest
-                    if live: GROW.event(live, "cached")
-                    PROGRESS.update(done=n_parts); return 200, open(manifest, encoding="utf-8").read()
-                if live: GROW.event(live, "building")
-                t0 = time.time(); os.makedirs(folder, exist_ok=True); bnotes = []
-                _isopod_body().PROGRESS_HOOK = lambda done, total: PROGRESS.update(done=done, total=total)   # the build reports parts as they finish
-                _isopod_body().SNAPSHOT_HOOK = GROW.hook(live, folder, key) if live else None
-                try:
-                    out, kin, checks = _build_isopod(P, folder, head, bspec, preview=preview)
-                    _isopod_body().SNAPSHOT_HOOK = None
-                except Exception as ex:
-                    _isopod_body().SNAPSHOT_HOOK = None
-                    if live: GROW.event(live, "error", error=str(ex)[:160])
-                    shutil.rmtree(folder, ignore_errors=True)               # never cache a failed build — a retry must rebuild, not serve the error
-                    PROGRESS.update(done=n_parts)
-                    return 500, json.dumps(dict(key=key, parts=[], kinematics=_kinematics(P), joint="isopod", error=f"build failed: {str(ex)[:160]}",
-                                                build_notes=[("isopod", "build failed", str(ex)[:160])], build_seconds=round(time.time() - t0, 1)), default=str)
-                man = dict(key=key, parts=out, kinematics=kin, print=checks, schema_notes=notes,
-                           build_notes=bnotes, build_seconds=round(time.time() - t0, 1), schema=schema.SCHEMA_VERSION, joint="isopod", fill_mm=0,
-                           head=head or "crescent", body=bspec)
-                json.dump(P, open(os.path.join(folder, "params.json"), "w")); json.dump(man, open(manifest, "w")); _evict()
-                if live: GROW.event(live, "done", parts=out, kinematics=kin, build_seconds=man["build_seconds"])
-                PROGRESS.update(done=n_parts); return 200, json.dumps(man, default=str)
+            if os.path.exists(manifest):                            # built while we waited: the page replays it from the manifest
+                if live: GROW.start(live, key); GROW.event(live, "cached")
+                PROGRESS.update(done=n_parts); return 200, open(manifest, encoding="utf-8").read()
+            return run_isopod_build(key, folder, dict(P=P, head=head, body=bspec, preview=preview, live=live), live, notes)
         if _SYNC_BUILD.get():                                     # called from inside the server (the sheet): wait for it here
             st, txt = work(); return app.response_class(txt, status=st, mimetype="application/json")
         return _keepalive(work)                                    # 10 Nov 2026: the answer starts at once and the build finishes behind it
@@ -1295,7 +1364,7 @@ def _evict(max_dirs=60):
     for d in dirs[:-max_dirs]: shutil.rmtree(d, ignore_errors=True)
 
 import grow as GROW                                                                      # /grow: the build as ontogeny (10 Dec 2026)
-app.register_blueprint(GROW.make_blueprint(app, ROOT, PROGRESS, CACHE))
+app.register_blueprint(GROW.make_blueprint(app, ROOT, PROGRESS, CACHE, on_poll=_note_poll))
 import agent as AGENT
 app.register_blueprint(AGENT.make_blueprint(app, schema, I, _presets, _measure, LOCK))   # /llms.txt and /api/agent/*: the way in for programs
 
