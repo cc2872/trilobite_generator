@@ -34,7 +34,7 @@ const $=id=>document.getElementById(id), q=new URLSearchParams(location.search);
 const PRESET=(q.get('preset')||'proetida').replace(/[^a-z_]/g,''); $('name').textContent=PRESET;
 const FOLLOW=q.get('token');                 // follow a build the host (studio) already started with this live token, instead of starting our own
 const EMBED=q.has('embed');                  // inside a host page: hide the chrome, keep only the drawing + the bar
-const MODE3D=q.get('view')==='3d';           // on done, morph the still plan into a 3/4 orbit view (the host's 3D tab); else stay flat (blueprint)
+// 10 Dec 2026: always the still top-down plan, start to finish (?view=3d no longer tilts it to a 3/4 view; the host's 3D tab is the real viewer)
 if(EMBED) document.documentElement.setAttribute('data-embed','1');
 const light=()=>!!(window.TriloTheme&&TriloTheme.isLight());
 const pal=()=>light()?{bg:0xffffff,ink:0x111111,con:0x555555,fill:0xeeeeee}:{bg:0x000000,ink:0xffffff,con:0xb4b4b4,fill:0x1a1a1a};
@@ -75,7 +75,7 @@ function addStroke(group,st,mat,offsets){ for(const l of st.L) for(const o of of
 function dropStroke(st){ if(!st) return; for(const l of st.L){ for(const m of l.objs) m.parent&&m.parent.remove(m); l.g.dispose(); } }
 
 // ---------- parts
-const PARTS={};   // name -> {group, sk, out (outline stroke), con (contour stroke), solid, drawn, outMat, conMat}
+const buildQ=[]; const PARTS={};   // name -> {group, sk, out (outline stroke), con (contour stroke), solid, drawn, outMat, conMat}
 const S={n:0,offsets:[],pitch:12,nseg:0,shown:0,tailShift:0,started:false,done:false,replay:false,t0:performance.now(),units:0,built:null,sketched:false,solids:0,joints:0,phase:'parts'};
 function part(name){ if(!PARTS[name]){ const g=new THREE.Group(); body.add(g); PARTS[name]={name,group:g,outMat:inkMat(pal().ink),conMat:inkMat(pal().con,0.9)}; } return PARTS[name]; }
 function setStrokes(p,outline,contours){ const of=p.out?p.out.f:0, cf=p.con?p.con.f:0; dropStroke(p.out); dropStroke(p.con);
@@ -93,14 +93,20 @@ function coverTail(){ const t=PARTS.tail; if(!t||!t.sk) return; const dy=-S.tail
 // ---------- two timelines. The SKETCH runs on its own beat as soon as each piece's drawing exists; the BUILD lands the
 // real pieces into it, in the order the server finishes them, never before their outline is drawn.
 const ease=t=>0.5-0.5*Math.cos(Math.PI*Math.min(Math.max(t,0),1));
-const anims=[]; function animate(dur,tick){ return new Promise(res=>anims.push({t0:performance.now(),dur:dur*1000,tick,res})); }
-const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const anims=[];
+// how fast the pen moves: 1 normally; quicker once the build is further ahead than the drawing (the build answered, or
+// pieces are queued), so the page never trails the server by more than a few seconds and finishes soon after it does
+function pace(){ if(S.gotDone) return 0.2; const behind=buildQ.length+(S.n&&!S.sketched?Math.max(0,S.solids+buildQ.length-S.shown-2):0); return behind>3?0.35:behind>1?0.6:1; }
+function animate(dur,tick){ return new Promise(res=>anims.push({t0:performance.now(),dur:dur*1000*pace(),tick,res})); }
+function stepAnims(now){ for(let i=anims.length-1;i>=0;i--){ const a=anims[i], t=Math.min((now-a.t0)/a.dur,1); a.tick(t); if(t>=1){ anims.splice(i,1); a.res(); } } }
+setInterval(()=>{ if(document.hidden) stepAnims(performance.now()); },250);   // a hidden tab gets no animation frames: keep the drawing moving anyway
+const sleep=ms=>new Promise(r=>setTimeout(r,ms*pace()));
 let capSketch='', subSketch='', capBuild='', subBuild='';   // 10 Dec 2026: the ontogeny stage labels are gone; harmless no-op targets for the old call sites
 function captions(){ bar(); }
 function bar(){ const tot=2*Math.max(S.n,1); $('fill').style.width=(100*Math.min(S.units/tot,1)).toFixed(1)+'%';
-  let t='preparing…';
+  let t=S.queued&&!S.n?'waiting for the builder…':(S.building&&!S.n?'building the head…':'preparing…');
   if(S.done) t=`${S.n} parts${S.replay?' · built before':''}`;
-  else if(S.phase==='joints') t=`joint ${S.joints} of ${Math.max(S.n-1,0)}`;
+  else if(S.phase==='joints') t=S.joints>=S.n-1?'finishing the printable pieces…':`joint ${S.joints} of ${Math.max(S.n-1,0)}`;
   else if(S.n) t=`${S.solids} of ${S.n} parts done`;
   $('count').textContent=t; }
 const want=name=>new Promise(res=>{ (function chk(){ const p=PARTS[name]; if(p&&p.sk) res(p); else setTimeout(chk,120); })(); });
@@ -121,10 +127,11 @@ async function sketchLine(){ if(sketching) return; sketching=true;
     S.shown=j; coverTail();
     await animate(0.75,t=>penAt(p,strokeTo(p.out,ease(t)))); p.drawn=true; }
   capSketch='HOLASPIS'; subSketch=`${S.nseg} segments`; S.sketched=true; captions(); }
-function framePlan(){ const h=PARTS.head; let x=60,y0=S.offsets[0]||-60; if(h&&h.sk) for(const r of h.sk.foot) for(const p of r){ x=Math.max(x,Math.abs(p[0])); y0=Math.min(y0,p[1]); }
-  compose(y0,(S.offsets[S.n-1]||150)+45,x); }
+function framePlan(){ let x=60,y0=S.offsets[0]||-60,y1=(S.offsets[S.n-1]||150)+45;
+  for(const p of Object.values(PARTS)) if(p.sk) for(const r of p.sk.foot) for(const q of r){ x=Math.max(x,Math.abs(q[0])); y0=Math.min(y0,q[1]); y1=Math.max(y1,q[1]); }
+  compose(y0,y1,x); }
 
-const buildQ=[]; let buildBusy=false;
+let buildBusy=false;
 async function buildLine(){ if(buildBusy) return; buildBusy=true;
   while(buildQ.length){ const e=buildQ.shift();
     try{
@@ -149,13 +156,18 @@ async function buildLine(){ if(buildBusy) return; buildBusy=true;
   buildBusy=false; }
 
 function onEvent(e){
+  if(e.ev==='queued'){ S.queued=true; bar(); return; }
+  if(e.ev==='building'){ S.queued=false; S.building=true; bar(); return; }
+  if(e.ev==='cached'){ S.cached=true; if(manifest) replay(manifest); return; }       // it was built while we waited: replay it
+  if(e.ev==='error'){ fail(e.error||'build failed'); return; }
+  if(e.ev==='done') S.gotDone=true;
   if(e.ev==='plan'){ S.n=e.n; S.offsets=e.offsets; S.nseg=e.n-2; const d=[]; for(let i=2;i<e.n-1;i++) d.push(e.offsets[i]-e.offsets[i-1]); S.pitch=d.length?d.reduce((a,b)=>a+b,0)/d.length:12; framePlan(); bar(); }
-  else if(e.ev==='sketch'){ part(e.name).sk={outline:e.outline,contours:e.contours,foot:e.foot}; }
+  else if(e.ev==='sketch'){ part(e.name).sk={outline:e.outline,contours:e.contours,foot:e.foot}; framePlan(); }   // frame the whole finished animal, spines and all
   else { buildQ.push(e); buildLine(); } }
 
 // ---------- render loop
 function loop(now){ requestAnimationFrame(loop);
-  for(let i=anims.length-1;i>=0;i--){ const a=anims[i], t=Math.min((now-a.t0)/a.dur,1); a.tick(t); if(t>=1){ anims.splice(i,1); a.res(); } }
+  stepAnims(now);
   const sc=growth(); body.scale.setScalar(body.scale.x+(sc-body.scale.x)*0.06);
   for(const p of Object.values(PARTS)) p.outMat.opacity=1;          // while the build works, the outline of the next piece to land breathes
   if(S.started&&!S.done){ const nxt=['head','tail',...Array.from({length:S.nseg},(_,i)=>'seg'+i)].map(n=>PARTS[n]).find(p=>p&&p.drawn&&!p.solid);
@@ -167,38 +179,37 @@ function theme(){ const c=pal(); scene.background=new THREE.Color(c.bg); pen.mat
   for(const p of Object.values(PARTS)){ p.outMat.color.setHex(c.ink); p.conMat.color.setHex(c.con); if(p.solid) p.solid.material.color.setHex(c.fill); } }
 theme(); window.TriloTheme&&TriloTheme.onChange(theme);
 
-// ---------- on done: morph the still top-plan into a 3/4 orbit view (the 3D tab), keeping the distance and target
-function morphTo3D(){ if(S._morphed) return; S._morphed=true;
-  const T=ctl.target.clone(), v0=cam.position.clone().sub(T), d=v0.length();
-  const el=THREE.MathUtils.degToRad(52), az=THREE.MathUtils.degToRad(22);
-  const v1=new THREE.Vector3(Math.cos(el)*Math.sin(az),Math.sin(el),Math.cos(el)*Math.cos(az)).multiplyScalar(d);
-  animate(1.4,t=>{ const v=v0.clone().lerp(v1,ease(t)); cam.position.copy(T).add(v); cam.lookAt(T); cam.updateProjectionMatrix(); }).then(()=>{ userMoved=true; }); }
-
 // ---------- the build. FOLLOW (?token=): the host (studio) started the build; we only follow its live events. Else we
 // start our own. A build made before answers at once and is replayed. finishHost() tells the host page we are done.
 const token = FOLLOW || (Math.random().toString(36).slice(2,12)+Date.now().toString(36));
 let since=0, sawLive=false, manifest=null;
-function fail(msg){ S.done=true; $('count').textContent='failed · '+String(msg); }
-function finishHost(){ if(MODE3D) morphTo3D();
+function fail(msg){ S.done=true; $('count').textContent='failed · '+String(msg); finishHost(); }
+function finishHost(){
   try{ if(FOLLOW && parent!==window) parent.postMessage({type:'grow-done', key:(manifest&&manifest.key)||null}, '*'); }catch(_){} }
-async function poll(){ if(S.done||(manifest&&!sawLive)) return;
-  try{ const r=await (await fetch(`/api/live/${token}?since=${since}`)).json();
+let fails=0;
+async function poll(){ if(S.done||S.replay) return;
+  let wait=700;
+  try{ const r=await (await fetch(`/api/live/${token}?since=${since}`)).json(); fails=0;
     if(r.started){ if(!sawLive){ sawLive=true; S.started=true; S.t0=performance.now()-1000*(r.elapsed||0); sketchLine(); } for(const e of r.events){ onEvent(e); since=e.seq+1; } }
-  }catch(_){}
-  setTimeout(poll,350); }
-// the host hands us the manifest once its /api/build returns (needed for the replay path when the build was cached)
-addEventListener('message',ev=>{ const d=ev.data||{}; if(d.type==='grow-build'&&d.manifest){ manifest=d.manifest;
-  if(d.manifest.error&&!(d.manifest.parts&&d.manifest.parts.length)){ fail(d.manifest.error); return; }
-  if(!sawLive) setTimeout(()=>{ if(!sawLive && !S.started) replay(d.manifest); },900); } });
+    else if(manifest) return;                                   // answered without ever going live (built before): replay() runs instead
+  }catch(_){ fails++; wait=Math.min(700*2**fails,5000); if(fails>=8){ fail('lost the server'); return; } }   // gentle on a hiccup; give up after ~30 s of none
+  setTimeout(poll,wait); }
+// the host hands us the manifest once its build answers. A build made before never goes live: it is replayed from that.
+function gotManifest(m){ if(!m) return; manifest=m;
+  if(m.error&&!(m.parts&&m.parts.length)){ fail(m.error); return; }
+  if(S.cached) replay(m);
+  else if(!sawLive) setTimeout(()=>{ if(!sawLive) replay(m); },900); }
+addEventListener('message',ev=>{ const d=ev.data||{}; if(d.type==='grow-build'&&d.manifest) gotManifest(d.manifest); });
+// the host may answer before this page has loaded (a cached build answers at once): say hello, and it sends it again
+try{ if(FOLLOW && parent!==window) parent.postMessage({type:'grow-hello', token}, '*'); }catch(_){}
 captions(); poll();
 if(!FOLLOW){
   fetch(`/api/drawing/${PRESET}/build`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({live:token})})
-    .then(r=>r.json()).then(m=>{ manifest=m; if(m.error&&!(m.parts&&m.parts.length)){ fail(m.error); return; }
-      if(!sawLive) setTimeout(()=>{ if(!sawLive) replay(m); },900); })
+    .then(r=>r.json()).then(gotManifest)
     .catch(ex=>fail(ex));
 }
 // a build made before: its sketch is drawn from its finished pieces, which then land at a steady pace (it says so)
-async function replay(m){ S.replay=true; S.started=true; S.t0=performance.now();
+async function replay(m){ if(S.replay||S.done) return; S.replay=true; S.started=true; S.t0=performance.now();
   const sk=await (await fetch(`/api/grow/sketch/${m.key}`)).json(); const ps=m.parts.filter(p=>!p.error);
   const names=['head',...ps.filter(p=>p.name.startsWith('seg')).map(p=>p.name),'tail'];
   const y0=nm=>Math.min(...sk[nm].foot.map(r=>Math.min(...r.map(p=>p[1]))));

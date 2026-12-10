@@ -30,7 +30,7 @@ def event(token, ev, **kw):
         rec = LIVE.get(token)
         if rec is None: return
         rec["events"].append(dict(seq=len(rec["events"]), ev=ev, t=round(time.time() - rec["t0"], 2), **kw))
-        if ev in ("done", "error"): rec["done"] = True
+        if ev in ("done", "error", "cached"): rec["done"] = True
 
 # ---- the sketch: each piece drawn as the blueprint plan draws it -- its plan outline and its height contours (horizontal
 # sections every DZ mm), the lines a part ahead covers taken out (a segment's plate lies over the next one's front lip).

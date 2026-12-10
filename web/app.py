@@ -944,13 +944,15 @@ def api_build():
         if body.get("peek"): return jsonify(pending=True)          # 25 Oct 2026: the viewer asks first; a cached build is shown at once, no preview
         def work():
             """The build itself -> (HTTP status, the manifest's JSON text)."""
+            live = body.get("live") if (GROW.valid(body.get("live")) and not preview) else None   # 10 Dec 2026: /grow watches this build (web/grow.py)
+            if live: GROW.start(live, key); GROW.event(live, "queued")    # seen at once, so the page can say it waits for the builder
             with LOCK:
-                if os.path.exists(manifest):
+                if os.path.exists(manifest):                       # built while we waited: the page replays it from the manifest
+                    if live: GROW.event(live, "cached")
                     PROGRESS.update(done=n_parts); return 200, open(manifest, encoding="utf-8").read()
+                if live: GROW.event(live, "building")
                 t0 = time.time(); os.makedirs(folder, exist_ok=True); bnotes = []
                 _isopod_body().PROGRESS_HOOK = lambda done, total: PROGRESS.update(done=done, total=total)   # the build reports parts as they finish
-                live = body.get("live") if (GROW.valid(body.get("live")) and not preview) else None   # 10 Dec 2026: /grow watches this build (web/grow.py)
-                if live: GROW.start(live, key)
                 _isopod_body().SNAPSHOT_HOOK = GROW.hook(live, folder, key) if live else None
                 try:
                     out, kin, checks = _build_isopod(P, folder, head, bspec, preview=preview)
