@@ -947,7 +947,13 @@ await HEADS_READY.catch(()=>{});
 if(bodyName&&!_u.get('head')){ try{ const b=(await (await fetch('/api/bodies')).json()).find(x=>x.name===bodyName); if(b&&b.head&&HEADS.some(h=>h.name===b.head)){ headStyle=b.head; $('headstyle').value=headStyle; } }catch(_){} }   // a saved body brings its head
 await applyMacro();
 render(); placeView3D(); classify(); pushHist();
-if(_u.get('only3d')){ document.body.classList.add('only3d'); to3D(true); }   // only3d: a panel-less 3D viewer (studio's View 3D embeds this)
+if(_u.get('only3d')){ document.body.classList.add('only3d');   // only3d: a panel-less 3D viewer (studio's View 3D embeds this)
+  (async()=>{ await to3D(false);                                              // set up the 3D view without building
+    const bk=_u.get('sig');                                                   // studio passes the exact build key -- load THAT cached build by key, so we reuse the one the grow build already made instead of rebuilding under a reconstructed (mismatched) key
+    if(bk){ try{ const r=await fetch('/files/'+encodeURIComponent(bk)+'/manifest.json');
+        if(r.ok){ const man=await r.json(); if(man&&man.parts&&man.parts.length){ init3d(); await show3d(man,false); status('',false); return; } } }catch(_){} }
+    await load3d(null); })();                                                 // no key, or not cached: build as before
+}
 else if(_u.get('build')||_u.get('p')||_u.get('bodydraft')||_u.get('body')) build();   // an animal handed over (a share link, the studio's draft, a saved body): build it
 else status('press Build to make the blueprint',false);   // 10 Dec 2026: opened on its own, the page no longer takes the build slot until asked
 </script>
