@@ -96,7 +96,6 @@ def test_download_runs_clearance_cut_coupon_and_refuses_on_failure(c, monkeypatc
     assert rg.headers.get("Content-Encoding") == "gzip" and "Content-Encoding" not in rr.headers
     assert len(rg.data) < len(rr.data) and _gz.decompress(rg.data) == rr.data
 
-
 def test_prism_data_and_buildable_region(c):
     """10 Dec 2026: the prism page draws the measured buildable region (scripts/buildable.py) and clips to the schema's
     physical limits (domain), not the old sampled box (bounds)."""
