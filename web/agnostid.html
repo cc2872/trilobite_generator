@@ -27,7 +27,7 @@
  #status{color:var(--dim);font-size:11px;min-height:16px;margin:4px 0} #status.err{color:#f66}
  #result{width:100%;max-width:680px;color:var(--dim);font-size:11px} #result table{border-collapse:collapse;width:100%} #result td{padding:2px 6px;border-bottom:1px solid var(--grid)} #result a{color:var(--ink)}
  #result img{width:100%;border:1px solid var(--grid);margin-top:8px}
-</style></head><body>
+</style><script src="/static/prepare.js"></script></head><body>
 <div id="left"><canvas id="cv" width="680" height="920"></canvas><div id="result"></div></div>
 <div id="right">
  <h1>AGNOSTID &middot; PLAN EDITOR</h1>
@@ -388,7 +388,7 @@ if(SITE){
       const parts=(m.parts||[]); const bad=parts.filter(p=>p.error);
       const pr=m.print||{}; const touching=(pr.touching||[]).map(t=>`${t.a}–${t.b}`).join(', ');
       let h=`<table>${parts.map(p=>`<tr><td>${p.name}</td><td>${p.error?('<span style="color:#f66">'+p.error+'</span>'):((p.volume||0).toFixed(0)+' mm³')}</td><td>${p.watertight?'watertight ✓':''}</td><td>${p.stl?`<a href="${p.stl}">stl</a>`:''}</td></tr>`).join('')}</table>`;
-      h+=`<div style="margin-top:6px">print ${pr.print_valid?'valid ✓':'—'} · rest contacts ${touching||'none'} · ${m.build_seconds||'?'} s` + (m.key?` · <a href="/api/stl/${m.key}">download STL (all pieces, print mm)</a>`:'') + `</div>`;
+      h+=`<div style="margin-top:6px">print ${pr.print_valid?'valid ✓':'—'} · rest contacts ${touching||'none'} · ${m.build_seconds||'?'} s` + (m.key?` · <a href="/api/stl/${m.key}" onclick="trilobiteDownloadSTL('${m.key}', status); return false;">download STL (all pieces, print mm)</a>`:'') + `</div>`;
       $('result').innerHTML=h; status(bad.length?`built with ${bad.length} failed piece(s)`:'built ✓ — drawing the sheet…', bad.length>0);
       try{ const sh=await post('/api/drawing/'+ORDER+'/sheet',body); if(sh.url){ const im=document.createElement('img'); im.src=sh.url; $('result').appendChild(im); } status(bad.length?`built with ${bad.length} failed piece(s)`:'built ✓', bad.length>0); }
       catch(e){ status('built ✓ — sheet failed: '+e.message,true); }
