@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500&display=swap" rel="stylesheet">
 <script src="/static/theme.js"></script>
-<script src="/static/prepare.js"></script>
+<script src="/static/download.js"></script>
 <style>
   :root{--bg:#000000;--ink:#ffffff;--mid:#9a9a9a;--line:#262626;--soft:#141414;--regfill:#0b0b0b;
  --accent:#f6704f;--accent-dim:#7a3326;   /* magma-derived, used sparingly on active/primary states */
@@ -706,7 +706,8 @@ window.addEventListener('resize',placeView3D);
 const sheetDone=ok=>{ if(sheetWait){ const r=sheetWait; sheetWait=null; r(ok); } };
 $('sheet').onload=()=>{ $('sheet').style.opacity=1; $('view3d').style.display='flex'; placeView3D(); sheetDone(true); };   // fade in; the toggle appears with the sheet it sits on
 $('sheet').onerror=()=>sheetDone(false);                                                      // sheet() decides whether to try again
-$('dl').onclick=()=>{ if(buildKey) trilobiteDownloadSTL(buildKey, s=>status(s,true)); };
+$('dl').onclick=()=>{ if(buildKey) triloDownload(buildKey, $('dl')); };   // 10 Dec 2026: the clearance cut runs first (web/static/download.js)
+window.onPrintChecked=(pr,err)=>{ if(err) status('download refused - '+err,true); else if(pr) status(`print ${pr.print_valid?'valid':'not valid'}${pr.min_gap_mm!=null?` - smallest gap ${(+pr.min_gap_mm).toFixed(2)} mm`:''}${(pr.notes||[]).length?' - '+pr.notes.slice(0,2).join('; '):''}`,!pr.print_valid); };
 // TriloMorph-protocol landmarks (Serra et al. 2023): two .tps files, _C cephalon and _P pygidium, read off the plans - no build needed
 $('tps').onclick=async()=>{ try{ for(const part of ['C','P']){ const r=await fetch('/api/tps',{method:'POST',body:JSON.stringify({P,part})}); if(!r.ok) throw new Error(r.status);
   const u=URL.createObjectURL(await r.blob()), a=document.createElement('a'); a.href=u; a.download='trilobite-'+ps.value+'_'+part+'.tps'; a.click(); }
@@ -947,7 +948,9 @@ await HEADS_READY.catch(()=>{});
 if(bodyName&&!_u.get('head')){ try{ const b=(await (await fetch('/api/bodies')).json()).find(x=>x.name===bodyName); if(b&&b.head&&HEADS.some(h=>h.name===b.head)){ headStyle=b.head; $('headstyle').value=headStyle; } }catch(_){} }   // a saved body brings its head
 await applyMacro();
 render(); placeView3D(); classify(); pushHist();
-if(_u.get('only3d')){ document.body.classList.add('only3d'); to3D(true); } else build();   // only3d: a panel-less 3D viewer (studio's View 3D embeds this); else the generator builds its blueprint as before
+if(_u.get('only3d')){ document.body.classList.add('only3d'); to3D(true); }   // only3d: a panel-less 3D viewer (studio's View 3D embeds this)
+else if(_u.get('build')||_u.get('p')||_u.get('bodydraft')||_u.get('body')) build();   // an animal handed over (a share link, the studio's draft, a saved body): build it
+else status('press Build to make the blueprint',false);   // 10 Dec 2026: opened on its own, the page no longer takes the build slot until asked
 </script>
 </body>
 </html>

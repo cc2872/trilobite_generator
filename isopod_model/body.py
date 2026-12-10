@@ -1457,6 +1457,11 @@ def _man_bounds(man):
     b = man.bounding_box(); return np.array([[b[0], b[1], b[2]], [b[3], b[4], b[5]]], float)
 
 
+def _cutter_pair(k):
+    """(k, _cutter_job(k)): a cutter that says which part it is for, for an unordered pool."""
+    return k, _cutter_job(k)
+
+
 def _pool(n_jobs):
     """A fork pool for the CUTTER jobs when it helps (several jobs, several cores), else None (inline). Only numpy
     work goes to forked children. The Manifold jobs (the head sweep, the neighbour clearances) run inline: a forked
@@ -1509,10 +1514,15 @@ def _build(P, head, face, outline, plans, J, K, PV, shell=False, term_spine=0.0)
         H = grooves_on([g for g, o in zip(G, on_h) if o], None, H=H)
         ROWS_INFO["groove_body"] = [g for g, o in zip(G, on_h) if not o]
     lap("head")
+    if not PREVIEW:
+        _snap("plan", 0, n, dict(offsets=[float(pl[3]) for pl in plans], s=float(K["s"])))
+        if H is not None: _snap("head", 0, n, lambda: H)
     parts = []
     for k in range(n):
         parts.append(build_part(k, plans, P, J, PV, U, shell=shell, strip_w=K["w"])); _progress(0, k + 1, n)
+        if not PREVIEW and (k > 0 or H is None): _snap("drawn", k, n, lambda k=k: parts[k])
     lap("parts")
+    if not PREVIEW and H is None: _snap("head", 0, n, lambda: parts[0])
     if PREVIEW:                                                             # the preview: the pieces as drawn, the spines on, no clearances
         if H is not None: parts[0] = H
         elif head not in ("isopod", "shaped"): parts[0] = head_ornaments(P, plans[0][2], parts[0])
@@ -1526,17 +1536,32 @@ def _build(P, head, face, outline, plans, J, K, PV, shell=False, term_spine=0.0)
         j = rep[k]; W[k] = W[j].translate((0, plans[k][3] - plans[j][3], 0))
     # the front cutters: the lip's shape is the expensive part, and it needs only the plans -- forked workers compute
     # the cutter meshes in parallel; the subtractions run here
-    todo = [k for k in range(1, n) if k not in rep]
+    # 10 Dec 2026: each cut is taken as its cutter comes back (rather than all at the end), so the build reports the
+    # parts one by one. They are handed on in growth order -- the tail first (its cut needs nothing from the segments),
+    # then the segments front to back -- each as soon as it and every part before it in that order is cut. A repeat is
+    # copied once its source is cut; a tail that repeats a segment keeps its place at the end.
+    order = list(range(1, n))
+    if n > 2 and (n - 1) not in rep: order = [n - 1] + list(range(1, n - 1))
+    todo = [k for k in order if k not in rep]
     _POOL_CTX.update(plans=plans, J=J, PV=PV, K=K, U=U); pool = _pool(len(todo))
+    cut, nxt = set(), 0
     try:
-        cutters = dict(zip(todo, pool.map(_cutter_job, todo) if pool else map(_cutter_job, todo)))
+        res = pool.imap_unordered(_cutter_pair, todo) if pool else map(_cutter_pair, todo)
+        for k, (v, f) in res:
+            W[k] = _force(W[k] - _man(v, f)); cut.add(k); _progress(1, len(cut), n)
+            while nxt < len(order):
+                k2 = order[nxt]
+                if k2 in rep:
+                    if rep[k2] not in cut: break
+                    copy(k2); cut.add(k2); _progress(1, len(cut), n)
+                elif k2 not in cut: break
+                _snap("cut", k2, n, lambda k2=k2: M.from_manifold(W[k2])); nxt += 1
     finally:
         if pool: pool.close(); pool.join()
-    for k in range(1, n):
-        if k in rep: copy(k)
-        else:
-            v, f = cutters.pop(k); W[k] = _force(W[k] - _man(v, f))
-        _progress(1, k, n)
+    for k2 in order[nxt:]:                                                  # what is left: repeats whose source came last
+        if k2 in rep and k2 not in cut: copy(k2); cut.add(k2)
+        _snap("cut", k2, n, lambda k2=k2: M.from_manifold(W[k2]))
+    _progress(1, n - 1, n)
     lap("front cutters")
     J["_dropped"] = {}
     def flakes(k):
@@ -1599,7 +1624,7 @@ def _build(P, head, face, outline, plans, J, K, PV, shell=False, term_spine=0.0)
         if dropped > 0: J["_dropped"][k] = J["_dropped"].get(k, 0.0) + dropped
     for k in range(1, n):
         if k in rep: copy(k)
-        _progress(2, k, n)
+        _progress(2, k, n); _snap("joint", k, n)
     lap("neighbour clearance")
     parts = [M.from_manifold(w) for w in W]; del W                          # back to trimesh for the ornaments and the kit
     def copy(k):
@@ -1770,6 +1795,18 @@ LAST_REPEATS = {}    # {part index: the part it was copied from} in the last bui
 # pieces (head + the printed body pieces + tail); a part counts as built in thirds: drawn (build_part), cleared
 # (the front cutter and the neighbour clearances), finished (ornaments and the middle paste). Set to a callable.
 PROGRESS_HOOK = None
+# live snapshots (10 Dec 2026, the /grow page): the build hands out each piece as it really stands at a stage, so a viewer
+# can grow the animal while it is built. SNAPSHOT_HOOK(event, k, n, info) with event "plan" (info = {"offsets": every
+# part's offset y in model mm, "s": model units per print mm}; sent first), "head" (the head, as built), "drawn" (part k
+# as first drawn, before its cuts: what the page's sketch is made from), "cut" (part k through its front cutter; the tail goes first, as a
+# trilobite's tail forms before its thorax), "joint" (part k cleared against the part ahead) and "done". For "head",
+# "drawn" and "cut" info is a callable giving the piece as a trimesh in model units (only called when a hook is set).
+SNAPSHOT_HOOK = None
+def _snap(event, k, n, info=None):
+    if SNAPSHOT_HOOK is None: return
+    try: SNAPSHOT_HOOK(event, k, n, info)
+    except Exception as ex: print("[snapshot]", event, k, str(ex)[:160], flush=True)
+
 def _progress(stage, k, n):
     """stage 0..2 complete for parts 0..k-1 of n -> done parts"""
     if PROGRESS_HOOK is None: return

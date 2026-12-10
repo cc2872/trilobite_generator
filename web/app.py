@@ -672,7 +672,7 @@ def api_drawing_build(name):
     try: req = _drawing_request(name, q)
     except KeyError as ex: return jsonify(error=_msg(ex)), 404
     except ValueError as ex: return jsonify(error=_msg(ex)), 400
-    req.update(preview=bool(q.get("preview")), peek=bool(q.get("peek")))
+    req.update(preview=bool(q.get("preview")), peek=bool(q.get("peek")), live=q.get("live"))   # live: a /grow page's token (web/grow.py)
     with app.test_request_context(json=req): return api_build()
 
 @app.post("/api/drawing/<name>/sheet")
@@ -949,9 +949,15 @@ def api_build():
                     PROGRESS.update(done=n_parts); return 200, open(manifest, encoding="utf-8").read()
                 t0 = time.time(); os.makedirs(folder, exist_ok=True); bnotes = []
                 _isopod_body().PROGRESS_HOOK = lambda done, total: PROGRESS.update(done=done, total=total)   # the build reports parts as they finish
+                live = body.get("live") if (GROW.valid(body.get("live")) and not preview) else None   # 10 Dec 2026: /grow watches this build (web/grow.py)
+                if live: GROW.start(live, key)
+                _isopod_body().SNAPSHOT_HOOK = GROW.hook(live, folder, key) if live else None
                 try:
                     out, kin, checks = _build_isopod(P, folder, head, bspec, preview=preview)
+                    _isopod_body().SNAPSHOT_HOOK = None
                 except Exception as ex:
+                    _isopod_body().SNAPSHOT_HOOK = None
+                    if live: GROW.event(live, "error", error=str(ex)[:160])
                     shutil.rmtree(folder, ignore_errors=True)               # never cache a failed build — a retry must rebuild, not serve the error
                     PROGRESS.update(done=n_parts)
                     return 500, json.dumps(dict(key=key, parts=[], kinematics=_kinematics(P), joint="isopod", error=f"build failed: {str(ex)[:160]}",
@@ -960,6 +966,7 @@ def api_build():
                            build_notes=bnotes, build_seconds=round(time.time() - t0, 1), schema=schema.SCHEMA_VERSION, joint="isopod", fill_mm=0,
                            head=head or "crescent", body=bspec)
                 json.dump(P, open(os.path.join(folder, "params.json"), "w")); json.dump(man, open(manifest, "w")); _evict()
+                if live: GROW.event(live, "done", parts=out, kinematics=kin, build_seconds=man["build_seconds"])
                 PROGRESS.update(done=n_parts); return 200, json.dumps(man, default=str)
         if _SYNC_BUILD.get():                                     # called from inside the server (the sheet): wait for it here
             st, txt = work(); return app.response_class(txt, status=st, mimetype="application/json")
@@ -1170,7 +1177,9 @@ def api_stl_prepare(key):
     def work():
         try:
             _cleared_pieces(folder, man)
-            return 200, json.dumps(dict(ready=True))
+            try: pr = json.load(open(os.path.join(folder, "manifest.json"))).get("print")   # 10 Dec 2026: the checks as rewritten by the cut, so the page can refresh its badge
+            except Exception: pr = None
+            return 200, json.dumps(dict(ready=True, print=pr), default=str)
         except Exception as ex:
             return 500, json.dumps(dict(error=f"the joint-clearance cut failed; this print would be welded shut: {str(ex)[:160]}"))
     return _keepalive(work)
@@ -1237,6 +1246,8 @@ def _evict(max_dirs=60):
     dirs = sorted(glob.glob(os.path.join(CACHE, "*")), key=os.path.getmtime)
     for d in dirs[:-max_dirs]: shutil.rmtree(d, ignore_errors=True)
 
+import grow as GROW                                                                      # /grow: the build as ontogeny (10 Dec 2026)
+app.register_blueprint(GROW.make_blueprint(app, ROOT, PROGRESS, CACHE))
 import agent as AGENT
 app.register_blueprint(AGENT.make_blueprint(app, schema, I, _presets, _measure, LOCK))   # /llms.txt and /api/agent/*: the way in for programs
 

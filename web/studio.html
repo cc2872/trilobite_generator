@@ -13,7 +13,7 @@
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500&display=swap" rel="stylesheet">
 <script src="/static/p5.min.js"></script>
 <script src="/static/theme.js"></script>
-<script src="/static/prepare.js"></script>
+<script src="/static/download.js"></script>
 <style>
   :root{--bg:#000;--ink:#fff;--mid:#9a9a9a;--line:#262626;--soft:#141414;--accent:#f6704f;--accent-dim:#7a3326;
  --mono:"IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace;--sans:"IBM Plex Sans",system-ui,"Helvetica Neue",Arial,sans-serif}
@@ -68,7 +68,7 @@
 <body>
 <div class="panel">
   <h1><span>Studio</span><span class="mono" style="color:var(--mid)">head + body</span></h1>
-  <div class="nav"><button onclick="location.href='/tree'" title="browse the orders as a ring/spiral family tree">family tree</button><button id="toprism" title="where this animal sits among the made animals and the fossils">prism</button><button id="generator" title="the instrument and advanced page: enrollment measurement (the ruler), all parameters, landmarks and share">measure / advanced →</button></div>
+  <div class="nav"><button onclick="location.href='/tree'" title="browse the orders as a ring/spiral family tree">family tree</button><button id="toprism" title="where this animal sits among the made animals and the fossils">prism</button><button id="generator" title="enrolment on the pin instrument (the ruler): how far this animal's parameter table curls before its parts meet, about a minute">measure</button></div>
   <div class="hint">One animal. Click the <b>head</b> or a <b>row</b> on the drawing; its controls appear below. Drag a handle to shape it.</div>
 
   <div class="sect"><span>Start from</span><span id="pg"></span></div>
@@ -384,9 +384,10 @@ $('build').onclick=async()=>{ const b=$('build'); b.disabled=true; const t0=Date
     if(!r.ok||!m.parts||!m.parts.length){ status('build failed - '+((m.build_notes||[]).map(n=>n[2]).join('; ')||m.error||r.status),true); }
     else{ const bad=m.parts.filter(p=>!p.watertight||p.bodies!==1).length; status(`built ${m.parts.length} pieces in ${m.build_seconds} s${bad?` - ${bad} not watertight`:''}`,!!bad);
       S.built=m.key;                                                                     // this STL + the 3D embed now belong to this exact animal; an edit drops them (invalidateBuild)
-      $('links').innerHTML=`<a href="/api/stl/${m.key}" onclick="trilobiteDownloadSTL('${m.key}', status); return false;">download STL (all pieces, print mm)</a> - <a href="/api/coupon/${m.key}" title="the head joint and the first body joint as built, cut to a strip: print it first to see that the joints move">test coupon</a>`;
+      $('links').innerHTML=`<a href="/api/stl/${m.key}" onclick="return triloDownload('${m.key}',this)">download STL (all pieces, print mm)</a> - <a href="/api/coupon/${m.key}" onclick="return triloDownload('${m.key}',this,'coupon')" title="the head joint and the first body joint as built, cut to a strip: print it first to see that the joints move">test coupon</a>`;
       try{ status('drawing blueprint…',true); S._sheetReq={P, joint:'isopod', cmap:'none', head:headArg(), body:S.spec}; const sj=await drawSheet(); if(sj&&sj.url){ showSheet(sj.url); status(`built - ${m.parts.length} pieces - blueprint ready`,false); } else status('built - blueprint failed',true); }catch(_){ status('built - blueprint failed',true); } }
   }catch(e){ clearInterval(tick); status('build failed - '+e,true); } b.disabled=false; };
+window.onPrintChecked=(pr,err)=>{ if(err) status('download refused - '+err,true); else if(pr) status(`print ${pr.print_valid?'valid':'not valid'}${pr.min_gap_mm!=null?` - smallest gap ${(+pr.min_gap_mm).toFixed(2)} mm`:''}${(pr.notes||[]).length?' - '+pr.notes.slice(0,2).join('; '):''}`,!pr.print_valid); };   // 10 Dec 2026: the badge after the download-time clearance cut
 function showSheet(url){ $('sheetwait').style.display='none'; $('sheetimg').src=url+(url.indexOf('?')>=0?'&':'?')+'t='+Date.now(); setView('blue'); $('sheetwrap').style.display='flex'; }   // Build shows the blueprint over the drawing; "← editor" returns to editing
 // the blueprint sheet for the current build, dark-on-paper or white-on-black per the switch (24 Nov 2026)
 async function drawSheet(){ if(!S._sheetReq) return null; try{ const body=Object.assign({}, S._sheetReq, {light:!!(window.TriloTheme&&window.TriloTheme.isLight())});
@@ -409,8 +410,15 @@ $('sheetback').onclick=()=>{ $('sheetwrap').style.display='none'; };
 $('toblue').onclick=()=>setView('blue'); $('to3d').onclick=()=>setView('3d'); $('tosprism').onclick=()=>setView('prism');
 $('toprism').onclick=()=>{ try{ sessionStorage.setItem('trilo_body_draft', JSON.stringify({preset:S.preset, head:S.head, headOutline:S.headOutline, headFace:S.headFace, spec:S.spec, P:S.P})); }catch(_){}   // 30 Oct 2026: the prism reads this draft (?mine=1)
   location.href='/prism?mine=1'; };
-$('generator').onclick=()=>{ try{ if(S.edited) sessionStorage.setItem('trilo_body_draft', JSON.stringify({preset:S.preset, head:S.head, spec:S.spec, savedName:S.savedBody})); }catch(_){}
-  location.href='/generator?preset='+encodeURIComponent(S.preset||'')+(S.head&&S.head!=='crescent'?'&head='+encodeURIComponent(S.head):'')+(S.edited?'&bodydraft=1':'')+(S.savedBody?'&body='+encodeURIComponent(S.savedBody):''); };
+// 10 Dec 2026: Measure runs the instrument here (the old /generator panel is retired). The reading is the pin model's,
+// from the parameter table alone: the studio's drawn rows and head edits are print-model features the ruler does not see.
+$('generator').onclick=async()=>{ const b=$('generator'); b.disabled=true; const t0=Date.now(); const tick=setInterval(()=>status(`measuring enrolment (pin model) - ${Math.round((Date.now()-t0)/1000)} s`,true),500);
+  try{ const P=S.P||await (await fetch('/api/preset/'+encodeURIComponent(S.preset))).json();
+    const r=await fetch('/api/measure',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({P})}); const j=await r.json(); clearInterval(tick);
+    if(!r.ok||j.error) status('measure failed - '+(j.error||r.status),true);
+    else if(j.limited_by==='invalid'||j.theta_joint_deg==null) status(`no reading on the pin model - ${j.reason||j.limited_by||'invalid'}`,true);
+    else status(`enrolment (pin model): ${(+j.theta_joint_deg).toFixed(1)}° per joint, ${Math.round(+j.total_deg)}° in all - ${j.enroll_class||''} (${j.limited_by})`,false);
+  }catch(e){ clearInterval(tick); status('measure failed - '+e,true); } b.disabled=false; };
 
 // ---------- the drawing ----------
 new p5(s=>{

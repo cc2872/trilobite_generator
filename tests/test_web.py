@@ -62,6 +62,9 @@ def test_download_runs_clearance_cut_coupon_and_refuses_on_failure(c, monkeypatc
     P = c.get("/api/preset/proetida?raw=1").get_json(); P["segCount"] = 4
     m = c.post("/api/build", json={"P": P, "joint": "isopod"}).get_json()
     key = m["key"]; folder = os.path.join(A.CACHE, key)
+    if m["print"].get("clearance_ran"):                                          # a stale cut from an earlier run of this test: start clean
+        import shutil; shutil.rmtree(folder, ignore_errors=True)
+        m = c.post("/api/build", json={"P": P, "joint": "isopod"}).get_json(); assert m["key"] == key
     names = [p["name"] for p in m["parts"] if "error" not in p]
     # at build time the cut has NOT run: the badge says so, not that it passed the gap checks
     assert not m["print"].get("clearance_ran") and any("downloaded" in n or "download the STL" in n for n in m["print"]["notes"])
@@ -92,3 +95,21 @@ def test_download_runs_clearance_cut_coupon_and_refuses_on_failure(c, monkeypatc
     rr = c.get(f"/api/stl/{key}", headers={"Accept-Encoding": "identity"})
     assert rg.headers.get("Content-Encoding") == "gzip" and "Content-Encoding" not in rr.headers
     assert len(rg.data) < len(rr.data) and _gz.decompress(rg.data) == rr.data
+
+
+def test_prism_data_and_buildable_region(c):
+    """10 Dec 2026: the prism page draws the measured buildable region (scripts/buildable.py) and clips to the schema's
+    physical limits (domain), not the old sampled box (bounds)."""
+    import schema
+    d = json.load(open(os.path.join(A.ROOT, "web", "static", "prism", "prism.json")))
+    assert d["schema"] == schema.SCHEMA_VERSION and set(d["domain"]) == set(d["bounds"])
+    assert d["domain"]["cephFrac"][1] > d["bounds"]["cephFrac"][1]                      # unclamped (fd5c243)
+    b = json.load(open(os.path.join(A.ROOT, "web", "static", "prism", "buildable.json")))
+    assert b["model"] == "pin" and [p["n"] for p in b["plates"]] == [3, 10, 20]
+    for p in b["plates"]:
+        assert len(p["plans"]) == {3: 55, 10: 210, 20: 55}[p["n"]]
+        assert all(q["status"] in ("sound", "longer", "fail", "notail") and 0 <= q["dist"] <= b["dist_cap"] for q in p["plans"])
+    assert sum(q["status"] in ("sound", "longer") for p in b["plates"] for q in p["plans"]) > 200   # most of the triangle builds
+    html = c.get("/prism").get_data(as_text=True)
+    assert "buildable.json" in html and "/generator\">generator" not in html                   # the old panel is not linked
+    assert "/studio?preset=" in c.get("/tree").get_data(as_text=True)                          # Open goes to the studio

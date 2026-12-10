@@ -12,6 +12,9 @@
   does) and the animal is built in the panel; the orange marker is "you", and the sliders move it. ?p= (a generator
   share link) and ?mine=1 (the studio's draft) open on that animal. Data: web/static/prism/prism.json
   (scripts/prism_data.py).
+  10 Dec 2026: the measured buildable region (web/static/prism/buildable.json, scripts/buildable.py): three plates of
+  body plans built on the pin model, coloured by distance to the nearest plan that fails; the old sampled box is now a
+  dashed diamond, the sliders run to the schema's physical limits, and "where you fit" says whether the plan builds.
 -->
 <style>
   :root{ --bg:#000; --ink:#fff; --mid:#9a9a9a; --dim:#5a5a5a; --line:#262626; --you:#f6704f; }
@@ -22,6 +25,7 @@
   #stage{ position:relative; overflow:hidden; border-right:1px solid var(--line); }
   #stage canvas{ display:block; }
   .lab{ position:absolute; font-size:11px; letter-spacing:.14em; text-transform:uppercase; pointer-events:none; white-space:nowrap; transform:translate(-50%,-50%); }
+  .blab{ font-size:9px; letter-spacing:.1em; color:var(--mid); text-transform:none; }
   .tick{ position:absolute; font-size:10px; color:var(--mid); pointer-events:none; transform:translate(-100%,-50%); padding-right:8px; }
   .youlab{ color:var(--you); }
   #cbar{ position:absolute; left:16px; top:14px; font-size:10px; letter-spacing:.12em; text-transform:uppercase; pointer-events:none; }
@@ -94,7 +98,7 @@
   </div>
   <aside id="side">
     <div class="panel">
-      <div class="top"><h1>Morphospace prism</h1><span class="nav"><a href="/">studio</a><a href="/generator">generator</a><a href="/tree">tree</a></span></div>
+      <div class="top"><h1>Morphospace prism</h1><span class="nav"><a href="/studio">studio</a><a href="/tree">tree</a></span></div>
       <div id="kind">nothing selected</div>
       <div id="name">-</div>
       <div id="sub">Pick a fossil, a genus, a preset or any made animal.</div>
@@ -126,8 +130,14 @@ const VIR = ["#433e85","#375b8d","#2b748e","#228d8d","#21a685","#40bd72","#77d15
 const D = await (await fetch("/static/prism/prism.json")).json();
 $("credit").textContent = D.credit;
 const B = D.bounds, K = D.made.keys, KI = Object.fromEntries(K.map((k, i) => [k, i]));
-const clip = (k, v) => Math.min(B[k][1], Math.max(B[k][0], v));
-const NMAX = Math.max(16, ...D.fossils.map(f => f.n)) + 1;
+const clip = (k, v) => Math.min(DOMB(k)[1], Math.max(DOMB(k)[0], v));   // what coerce() clamps to now, not the old sampled box
+let NMAX = Math.max(16, ...D.fossils.map(f => f.n)) + 1;
+// 10 Dec 2026: the measured buildable region (scripts/buildable.py) and the schema's physical limits (unclamped 24 Nov 2026)
+const BL = await fetch("/static/prism/buildable.json").then(r => r.ok ? r.json() : null).catch(() => null);
+const DOM = (BL && BL.domain) || D.domain || null;
+const DOMB = k => (DOM && DOM[k]) ? [DOM[k][0] == null ? -Infinity : DOM[k][0], DOM[k][1] == null ? Infinity : DOM[k][1]] : B[k];
+if (BL && BL.column && BL.column.length) NMAX = Math.max(NMAX, Math.min(30, Math.max(...BL.column.map(q => q.n))) + 1);
+if (DOM) { const sc = $("s_c"), sp = $("s_p"), sn = $("s_n"); sc.min = Math.max(0.01, DOM.cephFrac[0] ?? 0.01); sc.max = 0.9; sp.min = Math.max(0, DOM.pygFrac[0] ?? 0); sp.max = 0.9; sn.min = Math.max(1, DOM.segCount[0] ?? 1); sn.max = BL ? 60 : 20; }
 
 // ---------- geometry: ternary (head (0,0), tail (1,0), thorax (0.5,S3)) x segments
 function tern(c, p) { const th = 1 - c - p; return [p + 0.5 * th, S3 * th]; }
@@ -181,6 +191,21 @@ const fosPts = cloud(D.fossils.flatMap(f => gl(f.c, f.p, f.n)), fossilCols(), 0.
 const genPts = cloud(D.genera.flatMap(g => gl(g.c, g.p, g.n)), null, 0.068, "ring");
 const PRE = Object.entries(D.presets).map(([name, q]) => ({ name, ...q }));
 const prePts = cloud(PRE.flatMap(q => gl(q.c, q.p, q.n)), null, 0.05, "square", 0x9a9a9a);
+// ---------- the measured buildable region (10 Dec 2026): one preset on the pin model, scripts/buildable.py
+const BLOK = [], BLBAD = []; let blPts = null, blLong = null, blFail = null, blNoTail = null, colPts = null;
+if (BL) {
+  const t2c = t => { const x = Math.min(1, Math.max(0, t)) * (VIR.length - 1), i = Math.min(VIR.length - 2, Math.floor(x)); return VIR[i].clone().lerp(VIR[i + 1], x - i); };
+  const ok = [], okc = [], fail = [], lng = [], nt = [];
+  for (const pl of BL.plates) for (const q0 of pl.plans) { const q = { ...q0, n: pl.n }; const g = gl(q.c, q.p, pl.n);
+    if (q.status === "fail") { fail.push(...g); BLBAD.push(q); } else if (q.status === "notail") nt.push(...g);
+    else { ok.push(...g); BLOK.push(q); const c = t2c(q.dist / (BL.dist_cap || 0.4)); okc.push(c.r, c.g, c.b); if (q.status === "longer") lng.push(...g); } }
+  blPts = cloud(ok, okc, 0.034, "disc", 0xffffff, 0.92);                   // builds: bright = far from any failure
+  blLong = cloud(lng, null, 0.02, "ring", ink3(), 0.9);                    // builds only with a longer body
+  blFail = cloud(fail, null, 0.03, "disc", 0xf6704f, 0.95);                // a part fails at every length tried
+  blNoTail = cloud(nt, null, 0.03, "ring", 0x8a8a8a, 0.8);                 // no tail (the head-thorax edge)
+  if (BL.column && BL.column.length) { const cp = [], cc = []; for (const q of BL.column) { if (q.n > NMAX) continue; cp.push(...gl(BL.base.c, BL.base.p, q.n)); const col = new THREE.Color(q.status === "sound" ? 0x9b6bd6 : 0xf6704f); cc.push(col.r, col.g, col.b); }
+    colPts = cloud(cp, cc, 0.03, "disc", 0xffffff, 0.95); }
+}
 
 function lines(pairs, color, dashed = false, opacity = 1) {
   const g = new THREE.BufferGeometry().setFromPoints(pairs.flat().map(p => new THREE.Vector3(...p)));
@@ -193,7 +218,7 @@ const T0 = corner.map(([c, p]) => gl(c, p, 0)), T1 = corner.map(([c, p]) => gl(c
 lines(loop(T0), 0x9a9a9a); lines(loop(T1), 0x6a6a6a, true); lines(T0.map((p, i) => [p, T1[i]]), 0x6a6a6a, true);
 const dia = [[B.cephFrac[0], B.pygFrac[0]], [B.cephFrac[1], B.pygFrac[0]], [B.cephFrac[1], B.pygFrac[1]], [B.cephFrac[0], B.pygFrac[1]]];
 const DL = dia.map(([c, p]) => gl(c, p, B.segCount[0])), DH = dia.map(([c, p]) => gl(c, p, B.segCount[1])), DF = dia.map(([c, p]) => gl(c, p, 0));
-lines(loop(DF), 0x5a5a5a); const rangeBox = lines([...loop(DL), ...loop(DH), ...DL.map((p, i) => [p, DH[i]])], ink3());
+lines(loop(DF), 0x5a5a5a, true, 0.8); const rangeBox = lines([...loop(DL), ...loop(DH), ...DL.map((p, i) => [p, DH[i]])], ink3(), true, 0.6);   // the old sampled box: dashed since 10 Dec 2026 (it was the clamp)
 
 // "you": an orange disc, a drop line to the floor, a floor dot; "from": a white ring where the pick started
 const you = new THREE.Group(); scene.add(you); you.visible = false;
@@ -206,7 +231,7 @@ const from = new THREE.Points(new THREE.BufferGeometry().setAttribute("position"
   new THREE.PointsMaterial({ size: 0.11, map: sprite("ring"), color: ink3(), transparent: true, alphaTest: 0.35, depthTest: false }));
 from.renderOrder = 9; scene.add(from); from.visible = false;
 // live light/dark toggle: re-backdrop and recolour the near-black structural elements (the loop renders every frame)
-function applyPrismTheme() { renderer.setClearColor(paper3(), 1); rangeBox.material.color.set(ink3()); from.material.color.set(ink3());
+function applyPrismTheme() { renderer.setClearColor(paper3(), 1); rangeBox.material.color.set(ink3()); from.material.color.set(ink3()); if (blLong) blLong.material.color.set(ink3());
   const fc = fossilCols(); fosPts.geometry.setAttribute("color", new THREE.Float32BufferAttribute(fc, 3)); fosPts.geometry.attributes.color.needsUpdate = true; }
 if (window.TriloTheme) window.TriloTheme.onChange(applyPrismTheme);
 
@@ -218,6 +243,8 @@ const off = (p, dx, dy, dz) => [p[0] + dx, p[1] + dy, p[2] + dz];
 label("head", off(T0[0], -0.05, -0.03, 0.03)); label("tail", off(T0[1], 0.05, -0.03, 0.03)); label("thorax", off(T0[2], 0, -0.03, -0.06));
 for (let v = 0; v <= NMAX; v += 4) label(String(v), gl(1, 0, v), "tick");
 label("thoracic segments", off(gl(1, 0, NMAX * 0.55), -0.12, 0, 0));
+if (BL) { const top = (BL.column || []).filter(q => q.status === "sound").map(q => q.n);
+  label(`measured: ${BL.preset}, pin model, ${BL.plates.map(p => p.n).join(" / ")} segments` + (top.length ? ` - the ${BL.preset} plan builds to ${Math.max(...top)} segments` : ""), off(gl(0.5, 0.5, 0), 0, -0.1, 0.2), "lab blab"); }
 const youLab = label("you", [0, 0, 0], "lab youlab"); youLab.el.style.display = "none";
 const tmp = new THREE.Vector3();
 function placeLabels() { const w = stage.clientWidth, h = stage.clientHeight;
@@ -228,11 +255,15 @@ const tip = $("tip"), ray = new THREE.Raycaster(), mouse = new THREE.Vector2(); 
 function pick() { ray.setFromCamera(mouse, camera);
   ray.params.Points.threshold = 0.02; const h1 = ray.intersectObjects([fosPts, genPts, prePts]);
   if (h1.length) return h1[0];
+  if (blPts) { ray.params.Points.threshold = 0.014; const hb = ray.intersectObjects([blFail, blPts]); if (hb.length) return hb[0]; }
   ray.params.Points.threshold = 0.009; const h2 = ray.intersectObject(madePts); return h2.length ? h2[0] : null; }
 function describe(h) {
   if (h.object === fosPts) { const f = D.fossils[h.index]; return { kind: "fossil", item: f, title: f.genus, sub: `${f.order}${f.drawn ? " - drawing" : ""} - TriloMorph ${f.id}` }; }
   if (h.object === genPts) { const g = D.genera[h.index]; return { kind: "genus, built", item: g, title: g.genus, sub: `built on the ${g.preset} preset (Gon guide)` }; }
   if (h.object === prePts) { const q = PRE[h.index]; return { kind: "preset", item: q, title: q.name, sub: "order preset" }; }
+  if (blPts && (h.object === blPts || h.object === blFail)) { const q = (h.object === blPts ? BLOK : BLBAD)[h.index];
+    const sub = q.status === "sound" ? `builds - ${(+q.dist).toFixed(2)} from the nearest failure` : q.status === "longer" ? `builds with a body ${Math.round(q.length / BL.base.length)}x longer` : `a part fails: ${(q.unsane || []).join(", ")}`;
+    return { kind: "measured plan", item: { c: q.c, p: q.p, n: q.n, r: null, preset: BL.preset }, title: `${BL.preset} body plan`, sub }; }
   const m = made[h.index]; return { kind: "made animal", item: m, title: `#${m.i + 1}`, sub: `from the ${m.preset} preset (library)` }; }
 renderer.domElement.addEventListener("pointermove", e => { const r = renderer.domElement.getBoundingClientRect();
   mouse.set((e.clientX - r.left) / r.width * 2 - 1, -(e.clientY - r.top) / r.height * 2 + 1); hover = { x: e.clientX, y: e.clientY }; });
@@ -258,7 +289,7 @@ async function select(d) {
   else { preset = d.item.preset; P = await presetP(preset);                       // a fossil or a genus: its proportions on its order's preset
     const want = { cephFrac: d.item.c, pygFrac: d.item.p, segCount: d.item.n, widthThoraxRear: d.item.r };
     for (const [k, v] of Object.entries(want)) { if (v == null) continue; const cv = clip(k, v); if (Math.abs(cv - v) > 1e-9) notes.push(`${k} ${(+v).toFixed(k === "segCount" ? 0 : 2)} -> ${(+cv).toFixed(k === "segCount" ? 0 : 2)}`); P[k] = k === "segCount" ? Math.round(cv) : cv; }
-    notes.unshift(`proportions from ${d.kind === "fossil" ? "the photo" : "the recipe"}; everything else from the ${preset} preset`); }
+    notes.unshift(`proportions from ${d.kind === "fossil" ? "the photo" : d.kind === "measured plan" ? "the measured grid" : "the recipe"}; everything else from the ${preset} preset`); }
   cur = { d, P, preset, start: { c: P.cephFrac, p: P.pygFrac, n: P.segCount }, mine: false };
   $("kind").textContent = d.kind; $("name").textContent = d.title;
   $("sub").innerHTML = [d.sub, ...notes.map((n, i) => i === 0 ? n : "outside the generator, clipped: " + n)].filter(Boolean).join("<br>");
@@ -274,6 +305,8 @@ function place(isStart) { const P = cur.P; const g = gl(P.cephFrac, P.pygFrac, P
   from.visible = moved; fit(); }
 for (const [s, k] of [["c", "cephFrac"], ["p", "pygFrac"], ["n", "segCount"], ["r", "widthThoraxRear"]]) {
   $("s_" + s).addEventListener("input", e => { if (!cur) return; cur.P[k] = s === "n" ? Math.round(+e.target.value) : +e.target.value;
+    if ((s === "c" || s === "p") && cur.P.cephFrac + cur.P.pygFrac > 0.97) {                         // head + tail cannot exceed the body (schema BODY_MAX): the other one gives
+      const o = s === "c" ? "p" : "c", ok = s === "c" ? "pygFrac" : "cephFrac"; cur.P[ok] = Math.max(0, +(0.97 - cur.P[k]).toFixed(3)); $("s_" + o).value = cur.P[ok]; $("v_" + o).textContent = (+cur.P[ok]).toFixed(2); }
     $("v_" + s).textContent = s === "n" ? Math.round(cur.P[k]) : (+cur.P[k]).toFixed(2); $("kind").textContent = "you"; place(false); });
   $("s_" + s).addEventListener("change", () => { if (cur) build(); }); }
 
@@ -284,8 +317,15 @@ function fit() { const P = cur.P; const sc = { c: 0.06, p: 0.10, n: 2.5 };
   const nf = others.reduce((a, f) => dist(f) < dist(a) ? f : a, others[0]);
   const near = made.filter(m => dist(m) < 0.25).length;
   const th = 1 - P.cephFrac - P.pygFrac;
+  let bl = "";
+  if (BL && BL.plates.length) {                                                       // the nearest measured plan on the nearest plate (10 Dec 2026)
+    const pl = BL.plates.reduce((a, b) => Math.abs(b.n - P.segCount) < Math.abs(a.n - P.segCount) ? b : a);
+    const q = pl.plans.reduce((a, b) => Math.hypot(b.c - P.cephFrac, b.p - P.pygFrac) < Math.hypot(a.c - P.cephFrac, a.p - P.pygFrac) ? b : a);
+    const inBox = P.cephFrac >= B.cephFrac[0] && P.cephFrac <= B.cephFrac[1] && P.pygFrac >= B.pygFrac[0] && P.pygFrac <= B.pygFrac[1] && P.segCount >= B.segCount[0] && P.segCount <= B.segCount[1];
+    const v = q.status === "sound" ? `<b>builds</b> (${(+q.dist).toFixed(2)} from the nearest failure)` : q.status === "longer" ? `<b>builds with a longer body</b>` : q.status === "notail" ? `<b>has no tail</b>` : `<b>fails</b> (${(q.unsane || []).join(", ")})`;
+    bl = `<br>nearest measured plan (${BL.preset}, ${pl.n} segments, pin model) ${v} - ${inBox ? "inside" : "outside"} the old sampled box`; }
   $("fit").innerHTML = `head <b>${(+P.cephFrac).toFixed(2)}</b> - thorax <b>${th.toFixed(2)}</b> - tail <b>${(+P.pygFrac).toFixed(2)}</b> - <b>${Math.round(P.segCount)}</b> segments<br>` +
-    `nearest fossil <b>${nf.genus}</b> (${nf.order}) - ${near} of ${made.length} made animals close by`; }
+    `nearest fossil <b>${nf.genus}</b> (${nf.order}) - ${near} of ${made.length} made animals close by` + bl; }
 
 function b64(o) { return btoa(unescape(encodeURIComponent(JSON.stringify(o)))); }
 function build() { if (!cur || EMBED) return;                                     // embedded (studio's 3rd view): mark the point only, never build
@@ -299,7 +339,7 @@ function build() { if (!cur || EMBED) return;                                   
     if (myLoad !== loads || ++t > 600) return clearInterval(iv);
     try { const w = frame.contentWindow; if (!w.__n3d) return; const r = w.document.getElementById("roll");
       if (r) { r.value = 0; r.dispatchEvent(new Event("input")); } clearInterval(iv); } catch (_) { clearInterval(iv); } }, 250); };
-  const o = $("open"); o.href = `/generator?p=${encodeURIComponent(b64(P))}&joint=${j}`; o.style.display = "inline-block"; }
+  const o = $("open"); o.href = `/studio?preset=${encodeURIComponent(cur.preset)}`; o.textContent = `open ${cur.preset} in studio`; o.style.display = "inline-block"; }   // 10 Dec 2026: the studio, not the retired /generator panel (the body plan itself is built here)
 $("build").onclick = build;
 $("joint").onclick = e => { const j = e.target.dataset.j; if (!j) return; joint = j;
   [...$("joint").children].forEach(s => s.classList.toggle("on", s.dataset.j === j)); if (cur && !cur.mine) build(); };

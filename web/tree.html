@@ -1,16 +1,23 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme-switch="on" data-theme-sw-bottom="64">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Trilobite Ring Tree</title>
 <link rel="icon" href="/static/trilobite-icon.png">
+<script src="/static/theme.js"></script>
 <style>
   :root{
     color-scheme: dark;
  --bg:#000; --grid:#131313; --ink:#f0f0f0; --ink-dim:#8a8a8a; --ink-faint:#3a3a3a; --rule:#f0f0f0; --glass:rgba(0,0,0,.85);
  --mono:"DejaVu Sans Mono", Menlo, Consolas, "Liberation Mono", ui-monospace, monospace;
+ --glass2:var(--glass2);
   }
+  /* 10 Dec 2026: the light background, as on the studio and the prism (web/static/theme.js). The blueprint cards and the
+     character cards are white-on-black PNGs drawn by the generator, so they are inverted here rather than redrawn. */
+  :root[data-theme=light]{ color-scheme:light; --bg:#ffffff; --grid:#ededed; --ink:#111111; --ink-dim:#6b6b6b; --ink-faint:#c6c6c6; --rule:#111111; --glass:rgba(255,255,255,.88); --glass2:rgba(255,255,255,.95); }
+  :root[data-theme=light] #menu .card img{filter:invert(1)}
+  :root[data-theme=light] #traits button img{filter:invert(1)} :root[data-theme=light] #traits button.on img{filter:none}
   html,body{height:100%}
   body{background:var(--bg);color:var(--ink);font-family:var(--mono);font-size:12px;margin:0;padding:0;overflow:hidden;position:relative;
        background-image:linear-gradient(var(--grid) 1px, transparent 1px),linear-gradient(90deg, var(--grid) 1px, transparent 1px);background-size:42px 42px}
@@ -32,8 +39,8 @@
   .node .sil .body{fill:var(--ink);fill-opacity:.14;stroke:var(--ink);stroke-width:1.4;vector-effect:non-scaling-stroke}
   .node .sil .ax,.node .sil .seg{fill:none;stroke:var(--ink);stroke-width:1;vector-effect:non-scaling-stroke}
   .node.empty .sil .body,.node.empty .sil .ax,.node.empty .sil .seg{stroke:var(--ink-dim)}
-  .node:hover .sil .body,.node.sel .sil .body{fill-opacity:.22;stroke:#fff}
-  .node:hover .sil .ax,.node:hover .sil .seg,.node.sel .sil .ax,.node.sel .sil .seg{stroke:#fff}
+  .node:hover .sil .body,.node.sel .sil .body{fill-opacity:.22;stroke:var(--ink)}
+  .node:hover .sil .ax,.node:hover .sil .seg,.node.sel .sil .ax,.node.sel .sil .seg{stroke:var(--ink)}
   .node.empty .lane{stroke:var(--ink-dim)}
   .node.empty .branch{stroke:var(--ink-dim)}
   .node text{fill:var(--ink);font-family:var(--mono);letter-spacing:.08em;text-transform:uppercase}
@@ -90,7 +97,7 @@
   .globe .land{fill:none;stroke:var(--ink-dim);stroke-width:3.1;stroke-linecap:round}
   .globe .land.high{stroke:var(--ink);stroke-width:3.4}
   .globe .land.shelf{stroke:var(--ink-faint);stroke-width:2.4}
-  .globe .fos{fill:none;stroke:#fff;stroke-width:2.6;stroke-linecap:round;stroke-opacity:.7}
+  .globe .fos{fill:none;stroke:var(--ink);stroke-width:2.6;stroke-linecap:round;stroke-opacity:.7}
   .globe .fos.big{stroke-width:4.4;stroke-opacity:.9}
   .globe .fos.dim{stroke-opacity:.18}
   .globe .fos.lit{stroke-width:4.6;stroke-opacity:1}
@@ -154,7 +161,7 @@
   @media (prefers-reduced-motion:reduce){ .node{transition:none} }
 
   /* Sources: a scrollable bibliography over the stage, reached from the top HUD (17 Oct 2026) */
-  #refs{position:fixed;inset:0;z-index:5;background:rgba(0,0,0,.94);display:none;overflow:auto;-webkit-overflow-scrolling:touch}
+  #refs{position:fixed;inset:0;z-index:5;background:var(--glass2);display:none;overflow:auto;-webkit-overflow-scrolling:touch}
   #refs.open{display:block}
   #refs .wrap{max-width:820px;margin:0 auto;padding:calc(26px + env(safe-area-inset-top,0px)) 26px calc(60px + env(safe-area-inset-bottom,0px))}
   #refs h1{font-weight:400;font-size:13px;letter-spacing:.2em;margin:0 0 6px}
@@ -981,7 +988,7 @@ let PCH = null; fetch('/api/preset_chars').then(r=>r.json()).then(d=>{ PCH=d; if
 const shows = (n,f) => { const a=ancestorWithPreset(n); return FEAT[f].head ? a.id==='harpetida' : !!(PCH && PCH[a.id] && PCH[a.id].includes(FEAT[f].key)); };
 // the generator link for a lineage with the chosen options applied on top: the opened animal always shows them
 function openHref(n){ const a=ancestorWithPreset(n), ks=[...want].map(f=>FEAT[f].key).filter(Boolean), hd=[...want].map(f=>FEAT[f].head).filter(Boolean)[0];
-  return `/generator?preset=${a.id}` + (ks.length ? '&chars='+ks.join(',') : '') + (hd ? '&head='+hd : ''); }
+  return `/studio?preset=${a.id}` + (hd ? '&head='+hd : '') + (ks.length ? '&chars='+ks.join(',') : ''); }   // 10 Dec 2026: Open goes to the studio (the old /generator panel is retired); chars ride along for a later studio feature
 // Character cards (14 Nov 2026): drawn by the generator, not taken from the guide: the plain animal with only that
 // character switched on (scripts/trait_cards.py -> web/static/traits/<key>.png). Characters it does not model have no picture.
 const FIG_CAP = {"eye": "holochroal", "schiz": "schizochroal", "blind": "eyes lost", "big": "pelagic eyes", "genal": "genal spines", "pleur": "pleural spines", "pyg": "pygidial spines", "iso": "isopygous", "eff": "effaced", "olen": "olenimorph", "brim": "cephalic brim", "vinc": "vincular furrow", "nat": "natant hypostome", "prop": "proparian sutures", "tub": "tuberculate"};
@@ -1016,7 +1023,7 @@ function locate(){
   select(best); siteFits(fits);
   const native = [...want].filter(f=>shows(best,f)), added = [...want].filter(f=>!shows(best,f));
   document.getElementById('p-diff').innerHTML = (native.length ? native.map(f=>FEAT[f].name).join('\u2002')+' <span class="dim">in the model</span>' : '')
-    + (added.length ? (native.length?'<br>':'') + added.map(f=>FEAT[f].name).join('\u2002')+' <span class="dim">added on Open</span>' : '');
+    + (added.length ? (native.length?'<br>':'') + added.map(f=>FEAT[f].name).join('\u2002')+' <span class="dim">not in this model</span>' : '');
   setTime(ta);
 }
 
@@ -1065,7 +1072,7 @@ function selectEye(x){   // an eye-type node: a preset that opens the generator 
   document.getElementById('p-reading').innerHTML = '<span class="dim">-</span>';
   document.getElementById('p-diff').innerHTML = '<span class="dim">-</span>';
   document.getElementById('p-feat').innerHTML = x.name;
-  const open=document.getElementById('p-open'); open.textContent='Open'; open.href='/generator?eye='+encodeURIComponent(x.key);
+  const open=document.getElementById('p-open'); open.textContent='Open studio'; open.href='/studio';   // 10 Dec 2026: the old /generator panel is retired
   document.getElementById('p-child').textContent='Save as child';
   markSites(null); setTime(x.t);
 }

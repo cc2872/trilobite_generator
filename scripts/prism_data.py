@@ -68,7 +68,8 @@ def main():
         gen.append(dict(genus=r["genus"], preset=r["order"], c=r4(r["c_recipe"]), p=r4(r["p_recipe"]),
                         n=int(float(r["n_recipe"])), r=r4(r["r_recipe"])))
     b = {p.key: [p.lo, p.hi] for p in schema.PARAMS if p.key in ("cephFrac", "pygFrac", "segCount", "widthThoraxRear")}
-    out = dict(schema=schema.SCHEMA_VERSION, bounds=b, made=made, fossils=fos, genera=gen, presets=pre,
+    dom = {p.key: list(p.domain()) for p in schema.PARAMS if p.key in b}         # 10 Dec 2026: what coerce() clamps to (unclamped 24 Nov); bounds = the old sampled box
+    out = dict(schema=schema.SCHEMA_VERSION, bounds=b, domain=dom, made=made, fossils=fos, genera=gen, presets=pre,
                credit="Fossils measured from TriloMorph (Serra et al. 2023, CC BY 4.0)")
     os.makedirs(os.path.dirname(a.out), exist_ok=True)
     json.dump(out, open(a.out, "w"), separators=(",", ":"))

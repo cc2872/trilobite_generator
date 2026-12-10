@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>trilomorph · growing</title>
+<script src="/static/theme.js"></script>
+<!-- The build as ontogeny (10 Dec 2026, web/grow.py). While the server builds the animal, a pen draws it as the blueprint
+     plan draws it, in the order a trilobite grows: the head, a small tail, then the tail slides back and the thoracic
+     segments are released one by one from its front while the animal grows (protaspis -> meraspis -> holaspis). The
+     drawing is made from the pieces as first drawn, seconds into the build. Then the real pieces land in it: each one
+     fills in as a solid, and its relief is drawn, only when the server has finished cutting it; the joints are ringed as
+     they are cleared. The bar counts real work only. A build made before is replayed from its pieces, and says so.
+     ?preset=<order> (default proetida). The view is a still plan; drag to turn it, scroll to zoom. -->
+<style>
+:root{--bg:#000;--ink:#fff;--mid:#8a8a8a;--line:#1e1e1e}
+:root[data-theme=light]{--bg:#fff;--ink:#111;--mid:#6f6f6f;--line:#e4e4e4}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);overflow:hidden;font-family:"IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace}
+#stage{position:fixed;inset:0}
+#name{position:fixed;left:40px;top:28px;font-size:12px;letter-spacing:.12em;color:var(--mid);text-transform:uppercase}
+#clock{position:fixed;right:40px;top:28px;font-size:12px;color:var(--mid)}
+#foot{position:fixed;left:40px;right:40px;bottom:26px;pointer-events:none}
+#bar{height:2px;background:var(--line);position:relative;margin-bottom:12px}
+#fill{position:absolute;left:0;top:0;bottom:0;width:0;background:var(--ink);transition:width .5s ease}
+#count{position:absolute;right:0;top:12px;font-size:12px;color:var(--mid)}
+#cap{font-size:16px;letter-spacing:.08em}
+#sub{font-size:12px;color:var(--mid);margin-top:4px;min-height:1.2em}
+</style></head>
+<body>
+<div id="stage"></div>
+<div id="name"></div><div id="clock"></div>
+<div id="foot"><div id="bar"><div id="fill"></div><div id="count"></div></div><div id="cap">PREPARING</div><div id="sub"></div></div>
+<script type="importmap">{"imports":{"three":"/static/three/build/three.module.js","three/addons/":"/static/three/examples/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three'; import {OrbitControls} from 'three/addons/controls/OrbitControls.js'; import {STLLoader} from 'three/addons/loaders/STLLoader.js';
+const $=id=>document.getElementById(id), q=new URLSearchParams(location.search);
+const PRESET=(q.get('preset')||'proetida').replace(/[^a-z_]/g,''); $('name').textContent=PRESET;
+const light=()=>!!(window.TriloTheme&&TriloTheme.isLight());
+const pal=()=>light()?{bg:0xffffff,ink:0x111111,con:0x555555,fill:0xeeeeee}:{bg:0x000000,ink:0xffffff,con:0xb4b4b4,fill:0x1a1a1a};
+
+// ---------- scene: a still plan view from straight above, head at the top
+const view=$('stage'), scene=new THREE.Scene(), cam=new THREE.PerspectiveCamera(26,1,1,8000);
+const ren=new THREE.WebGLRenderer({antialias:true}); ren.setPixelRatio(Math.min(devicePixelRatio,2)); view.appendChild(ren.domElement);
+const ctl=new OrbitControls(cam,ren.domElement); ctl.enableDamping=true; ctl.dampingFactor=0.08;
+scene.add(new THREE.HemisphereLight(0xffffff,0x333333,1.0)); const key=new THREE.DirectionalLight(0xffffff,1.1); key.position.set(-80,220,120); scene.add(key);
+const root=new THREE.Group(); root.rotation.x=-Math.PI/2; scene.add(root);         // the pieces are z-up, print mm, the head toward -y
+const body=new THREE.Group(); body.scale.setScalar(0.62); root.add(body);          // the larva starts small and grows
+const loader=new STLLoader();
+const loadGeo=url=>new Promise((res,rej)=>loader.load(url,res,undefined,rej));
+function resize(){ ren.setSize(view.clientWidth,view.clientHeight); cam.aspect=view.clientWidth/view.clientHeight; cam.updateProjectionMatrix(); }
+addEventListener('resize',resize); resize();
+let userMoved=false; ctl.addEventListener('start',()=>{ userMoved=true; });
+function compose(y0,y1,halfW){ if(userMoved) return; const cy=0.5*(y0+y1), span=(y1-y0)*1.16, w=halfW*2*1.25;   // world z = -model y
+  const t=Math.tan(THREE.MathUtils.degToRad(cam.fov/2)); const d=Math.max(span/(2*t), w/(2*t*cam.aspect))+30;
+  ctl.target.set(0,0,-cy); cam.position.set(0,d,-cy-d*0.02); cam.near=d/50; cam.far=d*10; cam.updateProjectionMatrix(); }
+
+// ---------- line work: each polyline a THREE.Line drawn on top (the blueprint ink), its draw range advanced by the pen
+const penGeo=new THREE.BufferGeometry().setAttribute('position',new THREE.Float32BufferAttribute([0,0,0],3));
+const pen=new THREE.Points(penGeo,new THREE.PointsMaterial({size:7,sizeAttenuation:false,color:pal().ink,depthTest:false,transparent:true}));
+pen.renderOrder=10; pen.visible=false;
+function inkMat(c,op=1){ return new THREE.LineBasicMaterial({color:c,depthTest:false,transparent:true,opacity:op}); }
+function stroke(list){ // [{pts:[[x,y]...], z}] -> one pen path through them: lines + cumulative lengths
+  const L=[]; let tot=0;
+  for(const s of list){ const n=s.pts.length; if(n<2) continue; const a=new Float32Array(n*3), cum=new Float32Array(n); let c=0;
+    for(let i=0;i<n;i++){ a[3*i]=s.pts[i][0]; a[3*i+1]=s.pts[i][1]; a[3*i+2]=s.z; if(i) c+=Math.hypot(s.pts[i][0]-s.pts[i-1][0],s.pts[i][1]-s.pts[i-1][1]); cum[i]=c; }
+    const g=new THREE.BufferGeometry(); g.setAttribute('position',new THREE.BufferAttribute(a,3)); g.setDrawRange(0,0); L.push({g,cum,len:c,start:tot,pts:s.pts,z:s.z,objs:[]}); tot+=c; }
+  return {L,tot,f:0}; }
+function strokeTo(st,f){ if(!st) return null; st.f=f; const want=f*st.tot; let tip=null;
+  for(const l of st.L){ const w=want-l.start; if(w<=0){ l.g.setDrawRange(0,0); continue; }
+    if(w>=l.len){ l.g.setDrawRange(0,l.cum.length); continue; }
+    let i=1; while(i<l.cum.length&&l.cum[i]<w) i++; l.g.setDrawRange(0,i+1); const p=l.pts[Math.min(i,l.pts.length-1)]; tip=[p[0],p[1],l.z]; }
+  return f<1?tip:null; }
+function addStroke(group,st,mat,offsets){ for(const l of st.L) for(const o of offsets){ const m=new THREE.Line(l.g,mat); m.position.set(o[0],o[1],0); m.renderOrder=5; group.add(m); l.objs.push(m); } }
+function dropStroke(st){ if(!st) return; for(const l of st.L){ for(const m of l.objs) m.parent&&m.parent.remove(m); l.g.dispose(); } }
+
+// ---------- parts
+const PARTS={};   // name -> {group, sk, out (outline stroke), con (contour stroke), solid, drawn, outMat, conMat}
+const S={n:0,offsets:[],pitch:12,nseg:0,shown:0,tailShift:0,started:false,done:false,replay:false,t0:performance.now(),units:0,built:null,sketched:false,solids:0,joints:0};
+function part(name){ if(!PARTS[name]){ const g=new THREE.Group(); body.add(g); PARTS[name]={name,group:g,outMat:inkMat(pal().ink),conMat:inkMat(pal().con,0.9)}; } return PARTS[name]; }
+function setStrokes(p,outline,contours){ const of=p.out?p.out.f:0, cf=p.con?p.con.f:0; dropStroke(p.out); dropStroke(p.con);
+  p.out=stroke(outline.map(pts=>({pts,z:0.3}))); p.con=stroke(contours.map(([z,pts])=>({pts,z:z+0.05})));
+  addStroke(p.group,p.out,p.outMat,[[0,0],[0.12,0.12]]); addStroke(p.group,p.con,p.conMat,[[0,0]]); strokeTo(p.out,of); strokeTo(p.con,cf); }
+// the tail is the one piece whose cover changes: whatever stands just ahead of it at the moment hides its front lip
+function inPoly(x,y,ring){ let c=false; for(let i=0,j=ring.length-1;i<ring.length;j=i++){ const a=ring[i],b=ring[j]; if(((a[1]>y)!==(b[1]>y))&&(x<(b[0]-a[0])*(y-a[1])/(b[1]-a[1])+a[0])) c=!c; } return c; }
+function coverTail(){ const t=PARTS.tail; if(!t||!t.sk) return; const dy=-S.tailShift*S.pitch;
+  const ahead=S.shown>0?PARTS['seg'+(S.shown-1)]:PARTS.head; const rings=(ahead&&ahead.sk)?ahead.sk.foot:[];
+  const cut=ln=>{ const out=[]; let run=[]; for(const p of ln){ if(rings.some(r=>inPoly(p[0],p[1]+dy,r))){ if(run.length>1) out.push(run); run=[]; } else run.push(p); } if(run.length>1) out.push(run); return out; };
+  const outline=[]; for(const ln of t.sk.outline) outline.push(...cut(ln));
+  const contours=[]; for(const [z,ln] of t.sk.contours) for(const r of cut(ln)) contours.push([z,r]);
+  setStrokes(t,outline,contours); }
+
+// ---------- two timelines. The SKETCH runs on its own beat as soon as each piece's drawing exists; the BUILD lands the
+// real pieces into it, in the order the server finishes them, never before their outline is drawn.
+const ease=t=>0.5-0.5*Math.cos(Math.PI*Math.min(Math.max(t,0),1));
+const anims=[]; function animate(dur,tick){ return new Promise(res=>anims.push({t0:performance.now(),dur:dur*1000,tick,res})); }
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+let capSketch='PREPARING', subSketch='', capBuild='', subBuild='';
+function captions(){ $('cap').textContent=capBuild||capSketch; $('sub').textContent=capBuild?subBuild:subSketch; }
+function bar(){ const tot=2*Math.max(S.n,1); $('fill').style.width=(100*Math.min(S.units/tot,1)).toFixed(1)+'%'; $('count').textContent=S.n?`${S.solids} / ${S.n} pieces built`:''; }
+const want=name=>new Promise(res=>{ (function chk(){ const p=PARTS[name]; if(p&&p.sk) res(p); else setTimeout(chk,120); })(); });
+function growth(){ if(!S.n) return 0.62; const full=S.offsets[S.n-1]-S.offsets[0]; return 0.62+0.38*Math.max(0,Math.min(1,(full-S.tailShift*S.pitch)/full)); }
+function penAt(p,tip){ if(!tip){ pen.visible=false; return; } pen.visible=true; p.group.add(pen); penGeo.attributes.position.setXYZ(0,tip[0],tip[1],tip[2]+0.5); penGeo.attributes.position.needsUpdate=true; }
+let sketching=false;
+async function sketchLine(){ if(sketching) return; sketching=true;
+  const head=await want('head'); setStrokes(head,head.sk.outline,head.sk.contours); framePlan();
+  capSketch='CEPHALON'; subSketch='the head'; captions();
+  await animate(2.4,t=>penAt(head,strokeTo(head.out,ease(t)))); head.drawn=true;
+  const tail=await want('tail'); S.tailShift=S.nseg; tail.group.position.y=-S.tailShift*S.pitch; coverTail();
+  capSketch='PROTASPIS'; subSketch='head + tail'; captions();
+  await animate(1.5,t=>penAt(tail,strokeTo(tail.out,ease(t)))); tail.drawn=true;
+  for(let j=1;j<=S.nseg;j++){ const p=await want('seg'+(j-1)); setStrokes(p,p.sk.outline,p.sk.contours);
+    capSketch=j<S.nseg?'MERASPIS':'HOLASPIS'; subSketch=`segment ${j} of ${S.nseg}`; captions();
+    const from=S.tailShift, to=S.nseg-j;
+    await animate(0.45,t=>{ S.tailShift=from+(to-from)*ease(t); tail.group.position.y=-S.tailShift*S.pitch; });
+    S.shown=j; coverTail();
+    await animate(0.75,t=>penAt(p,strokeTo(p.out,ease(t)))); p.drawn=true; }
+  capSketch='HOLASPIS'; subSketch=`${S.nseg} segments`; S.sketched=true; captions(); }
+function framePlan(){ const h=PARTS.head; let x=60,y0=S.offsets[0]||-60; if(h&&h.sk) for(const r of h.sk.foot) for(const p of r){ x=Math.max(x,Math.abs(p[0])); y0=Math.min(y0,p[1]); }
+  compose(y0,(S.offsets[S.n-1]||150)+45,x); }
+
+const buildQ=[]; let buildBusy=false;
+async function buildLine(){ if(buildBusy) return; buildBusy=true;
+  while(buildQ.length){ const e=buildQ.shift();
+    try{
+      if(e.ev==='head'||e.ev==='cut'){ const geo=await loadGeo(e.stl); const p=part(e.name);
+        while(!p.drawn) await sleep(100);                                         // a piece lands only into its drawn outline
+        geo.computeVertexNormals(); geo.computeBoundingBox();
+        const mat=new THREE.MeshStandardMaterial({color:pal().fill,roughness:1,metalness:0,transparent:true,opacity:0,polygonOffset:true,polygonOffsetFactor:2,polygonOffsetUnits:2});
+        p.solid=new THREE.Mesh(geo,mat); p.group.add(p.solid); S.solids++; S.units++; bar();
+        if(S.sketched){ capBuild='BUILDING'; subBuild=(e.name==='head'?'head':e.name==='tail'?'tail':'segment '+(+e.name.slice(3)+1))+' cut'; captions(); }
+        await animate(buildQ.length>2?0.7:1.3,t=>{ mat.opacity=ease(t*1.6); penAt(p,strokeTo(p.con,ease(t))); }); }
+      else if(e.ev==='joint'){ const p=PARTS[e.name]; if(p&&p.solid){ const b=p.solid.geometry.boundingBox;
+          const pts=[]; for(let i=0;i<=64;i++){ const a=i/64*Math.PI*2; pts.push(new THREE.Vector3(Math.cos(a)*3.4,b.min.y+3.5+Math.sin(a)*3.4,b.max.z+1)); }
+          const g=new THREE.BufferGeometry().setFromPoints(pts); g.setDrawRange(0,0); const r=new THREE.Line(g,p.outMat); r.renderOrder=6; p.group.add(r);
+          S.joints++; capBuild='JOINTS'; subBuild=`${S.joints} of ${S.n-1} cleared`; captions();
+          await animate(buildQ.length>3?0.2:0.4,t=>g.setDrawRange(0,Math.round(65*ease(t)))); }
+        S.units++; bar(); }
+      else if(e.ev==='done'){ while(!S.sketched) await sleep(100); capBuild='FINISHING'; subBuild='the printable pieces'; captions(); S.built=e.build_seconds;
+        const geos=await Promise.all((e.parts||[]).filter(p=>!p.error).map(p=>loadGeo(p.stl).then(g=>[p.name,g]).catch(()=>null)));
+        for(const r of geos){ if(!r) continue; const [n,g]=r; const p=PARTS[n]; if(p&&p.solid){ g.computeVertexNormals(); p.solid.geometry.dispose(); p.solid.geometry=g; } }
+        S.units=2*S.n; bar(); S.done=true; capBuild='READY'; subBuild=`${S.n} pieces`+(S.replay?' · built before, replayed':(S.built?` · built in ${Math.round(S.built)} s`:'')); captions(); }
+    }catch(ex){ console.warn('grow:',e.ev,ex); } }
+  buildBusy=false; }
+
+function onEvent(e){
+  if(e.ev==='plan'){ S.n=e.n; S.offsets=e.offsets; S.nseg=e.n-2; const d=[]; for(let i=2;i<e.n-1;i++) d.push(e.offsets[i]-e.offsets[i-1]); S.pitch=d.length?d.reduce((a,b)=>a+b,0)/d.length:12; framePlan(); bar(); }
+  else if(e.ev==='sketch'){ part(e.name).sk={outline:e.outline,contours:e.contours,foot:e.foot}; }
+  else { buildQ.push(e); buildLine(); } }
+
+// ---------- render loop
+function loop(now){ requestAnimationFrame(loop);
+  for(let i=anims.length-1;i>=0;i--){ const a=anims[i], t=Math.min((now-a.t0)/a.dur,1); a.tick(t); if(t>=1){ anims.splice(i,1); a.res(); } }
+  const sc=growth(); body.scale.setScalar(body.scale.x+(sc-body.scale.x)*0.06);
+  for(const p of Object.values(PARTS)) p.outMat.opacity=1;          // while the build works, the outline of the next piece to land breathes
+  if(S.started&&!S.done){ const nxt=['head','tail',...Array.from({length:S.nseg},(_,i)=>'seg'+i)].map(n=>PARTS[n]).find(p=>p&&p.drawn&&!p.solid);
+    if(nxt) nxt.outMat.opacity=0.3+0.7*(0.5+0.5*Math.sin(now/320)); }
+  ctl.update(); ren.render(scene,cam);
+  if(!S.done&&S.started) $('clock').textContent=Math.round((performance.now()-S.t0)/1000)+' s'; }
+requestAnimationFrame(loop);
+function theme(){ const c=pal(); scene.background=new THREE.Color(c.bg); pen.material.color.setHex(c.ink);
+  for(const p of Object.values(PARTS)){ p.outMat.color.setHex(c.ink); p.conMat.color.setHex(c.con); if(p.solid) p.solid.material.color.setHex(c.fill); } }
+theme(); window.TriloTheme&&TriloTheme.onChange(theme);
+
+// ---------- the build: ask for it with a token and follow its events; a build made before answers at once and is replayed
+const token=Math.random().toString(36).slice(2,12)+Date.now().toString(36);
+let since=0, sawLive=false, manifest=null;
+async function poll(){ if(S.done||(manifest&&!sawLive)) return;
+  try{ const r=await (await fetch(`/api/live/${token}?since=${since}`)).json();
+    if(r.started){ if(!sawLive){ sawLive=true; S.started=true; S.t0=performance.now()-1000*(r.elapsed||0); sketchLine(); } for(const e of r.events){ onEvent(e); since=e.seq+1; } }
+  }catch(_){}
+  setTimeout(poll,350); }
+captions(); poll();
+fetch(`/api/drawing/${PRESET}/build`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({live:token})})
+  .then(r=>r.json()).then(m=>{ manifest=m; if(m.error&&!(m.parts&&m.parts.length)){ capBuild='FAILED'; subBuild=m.error; captions(); return; }
+    if(!sawLive) setTimeout(()=>{ if(!sawLive) replay(m); },900); })
+  .catch(ex=>{ capBuild='FAILED'; subBuild=String(ex); captions(); });
+// a build made before: its sketch is drawn from its finished pieces, which then land at a steady pace (it says so)
+async function replay(m){ S.replay=true; S.started=true; S.t0=performance.now();
+  const sk=await (await fetch(`/api/grow/sketch/${m.key}`)).json(); const ps=m.parts.filter(p=>!p.error);
+  const names=['head',...ps.filter(p=>p.name.startsWith('seg')).map(p=>p.name),'tail'];
+  const y0=nm=>Math.min(...sk[nm].foot.map(r=>Math.min(...r.map(p=>p[1]))));
+  onEvent({ev:'plan',n:names.length,offsets:names.map(y0)});
+  for(const nm of names) onEvent({ev:'sketch',name:nm,...sk[nm]});
+  sketchLine();
+  const url=nm=>ps.find(p=>p.name===nm).stl;
+  for(const nm of ['head','tail',...names.slice(1,-1)]){ await sleep(nm==='head'?600:900); onEvent({ev:nm==='head'?'head':'cut',name:nm,stl:url(nm)}); }
+  for(const nm of names.slice(1)){ await sleep(250); onEvent({ev:'joint',name:nm}); }
+  onEvent({ev:'done',parts:[],build_seconds:m.build_seconds}); }
+</script>
+</body></html>
