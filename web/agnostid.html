@@ -27,7 +27,7 @@
  #status{color:var(--dim);font-size:11px;min-height:16px;margin:4px 0} #status.err{color:#f66}
  #result{width:100%;max-width:680px;color:var(--dim);font-size:11px} #result table{border-collapse:collapse;width:100%} #result td{padding:2px 6px;border-bottom:1px solid var(--grid)} #result a{color:var(--ink)}
  #result img{width:100%;border:1px solid var(--grid);margin-top:8px}
-</style><script src="/static/prepare.js"></script></head><body>
+</style><script src="/static/prepare.js"></script><script src="/static/grow-overlay.js"></script></head><body>
 <div id="left"><canvas id="cv" width="680" height="920"></canvas><div id="result"></div></div>
 <div id="right">
  <h1>AGNOSTID &middot; PLAN EDITOR</h1>
@@ -383,8 +383,9 @@ if(SITE){
     catch(e){ status('could not load the saved drawing ('+e.message+'); showing the page’s copy',true); } })();
   let poll=null;
   $('build').onclick=async()=>{ const b=$('build'), s=$('save'); b.disabled=s.disabled=true; $('result').innerHTML=''; status('building…');
+    const token=triloGrowToken(); const gf=triloGrow($('left'), token, ORDER);
     poll=setInterval(async()=>{ try{ const p=await (await fetch('/api/progress')).json(); if(p.total) status(`building… ${p.done}/${p.total} pieces`); }catch(_){ } },1500);
-    try{ const body=payload(); const m=await post('/api/drawing/'+ORDER+'/build',body); clearInterval(poll);
+    try{ const body=payload(); body.live=token; const m=await post('/api/drawing/'+ORDER+'/build',body); clearInterval(poll); triloGrowManifest(gf,m);
       const parts=(m.parts||[]); const bad=parts.filter(p=>p.error);
       const pr=m.print||{}; const touching=(pr.touching||[]).map(t=>`${t.a}–${t.b}`).join(', ');
       let h=`<table>${parts.map(p=>`<tr><td>${p.name}</td><td>${p.error?('<span style="color:#f66">'+p.error+'</span>'):((p.volume||0).toFixed(0)+' mm³')}</td><td>${p.watertight?'watertight ✓':''}</td><td>${p.stl?`<a href="${p.stl}">stl</a>`:''}</td></tr>`).join('')}</table>`;
@@ -392,7 +393,7 @@ if(SITE){
       $('result').innerHTML=h; status(bad.length?`built with ${bad.length} failed piece(s)`:'built ✓ — drawing the sheet…', bad.length>0);
       try{ const sh=await post('/api/drawing/'+ORDER+'/sheet',body); if(sh.url){ const im=document.createElement('img'); im.src=sh.url; $('result').appendChild(im); } status(bad.length?`built with ${bad.length} failed piece(s)`:'built ✓', bad.length>0); }
       catch(e){ status('built ✓ — sheet failed: '+e.message,true); }
-    }catch(e){ clearInterval(poll); status('build failed: '+e.message,true); }
+    }catch(e){ clearInterval(poll); status('build failed: '+e.message,true); triloGrowClose(gf); }
     b.disabled=s.disabled=false; };
   $('save').onclick=async()=>{ const b=$('build'), s=$('save'); b.disabled=s.disabled=true; status('saving…');
     try{ const j=await post('/api/drawing/'+ORDER,payload()); FULL=j.full; BASE={P:j.saved.params, outline:j.saved.outline, face:j.saved.face, rows:j.full.rows};

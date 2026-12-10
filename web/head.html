@@ -13,6 +13,7 @@
 <script src="/static/p5.min.js"></script>
 <script src="/static/theme.js"></script>
 <script src="/static/prepare.js"></script>
+<script src="/static/grow-overlay.js"></script>
 <style>
   :root{--bg:#000;--ink:#fff;--mid:#9a9a9a;--line:#262626;--soft:#141414;--accent:#f6704f;--accent-dim:#7a3326;
  --mono:"IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace;--sans:"IBM Plex Sans",system-ui,"Helvetica Neue",Arial,sans-serif}
@@ -183,13 +184,14 @@ $('copy').onclick=()=>{ const spec={style:S.style, outline:S.outline, face:S.fac
 S.baseFaceEdits=()=>{ const out={}; for(const [k,v] of Object.entries(S.baseFace||{})) if(v!==S.meta.face_defaults[k]) out[k]=v; return out; };
 $('build').onclick=async()=>{ const b=$('build'); b.disabled=true; const t0=Date.now(); let tick=setInterval(()=>status(`building - ${Math.round((Date.now()-t0)/1000)} s`,true),500);
   const st=S.D.styles.find(x=>x.name===S.style); const P=Object.assign({},S.P,st?st.params:{});
-  try{ const r=await fetch('/api/build',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({P, joint:'isopod', head:{style:S.style, outline:S.outline, face:S.face}})});
-    const m=await r.json(); clearInterval(tick);
-    if(!r.ok||!m.parts||!m.parts.length){ status('build failed - '+((m.build_notes||[]).map(n=>n[2]).join('; ')||r.status),true); }
+  const token=triloGrowToken(); const gf=triloGrow($('stage'), token, S.preset||S.style);
+  try{ const r=await fetch('/api/build',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({P, joint:'isopod', head:{style:S.style, outline:S.outline, face:S.face}, live:token})});
+    const m=await r.json(); clearInterval(tick); triloGrowManifest(gf,m);
+    if(!r.ok||!m.parts||!m.parts.length){ status('build failed - '+((m.build_notes||[]).map(n=>n[2]).join('; ')||r.status),true); triloGrowClose(gf); }
     else{ const bad=m.parts.filter(p=>!p.watertight||p.bodies!==1).length;
       status(`built ${m.parts.length} pieces in ${m.build_seconds} s${bad?` - ${bad} not a single watertight body`:''}`,!!bad);
       $('links').innerHTML=`<a href="/api/stl/${m.key}" onclick="trilobiteDownloadSTL('${m.key}', status); return false;">download STL (all pieces, print mm)</a> - <a href="/api/coupon/${m.key}" title="the head joint and the first body joint as built, cut to a strip: print it first to see that the joints move">test coupon</a><br>`+m.parts.map(p=>`<a href="${p.stl}">${p.name}</a>`).join(' - '); }
-  }catch(e){ clearInterval(tick); status('build failed - '+e,true); }
+  }catch(e){ clearInterval(tick); status('build failed - '+e,true); triloGrowClose(gf); }
   b.disabled=false; };
 
 // ---------- the drawing (p5, instance mode) ----------
