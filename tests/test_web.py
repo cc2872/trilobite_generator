@@ -85,3 +85,10 @@ def test_download_runs_clearance_cut_coupon_and_refuses_on_failure(c, monkeypatc
     # the download STL and the coupon both serve, from the cleared pieces
     r = c.get(f"/api/stl/{key}"); assert r.status_code == 200 and len(r.data) > 0
     r = c.get(f"/api/coupon/{key}"); assert r.status_code == 200 and len(r.data) > 0
+
+    # gzip the download when the client accepts it (browsers do); serve raw STL otherwise -- and the gzip inflates to the same bytes
+    import gzip as _gz
+    rg = c.get(f"/api/stl/{key}", headers={"Accept-Encoding": "gzip"})
+    rr = c.get(f"/api/stl/{key}", headers={"Accept-Encoding": "identity"})
+    assert rg.headers.get("Content-Encoding") == "gzip" and "Content-Encoding" not in rr.headers
+    assert len(rg.data) < len(rr.data) and _gz.decompress(rg.data) == rr.data

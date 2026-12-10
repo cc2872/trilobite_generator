@@ -1141,6 +1141,24 @@ def _record_clearance_validity(folder, man, rep, gap):
     tmp = os.path.join(folder, "manifest.json.part"); json.dump(man, open(tmp, "w"), default=str); os.replace(tmp, os.path.join(folder, "manifest.json"))
 
 
+def _send_stl(path, download_name):
+    """Serve an STL as an attachment, gzip-encoded when the client accepts it (every browser does). STL compresses ~2.3x,
+    so the ~30 MB odontopleurid download ships ~13 MB over the tunnel; the browser inflates it transparently and the saved
+    file is the raw .stl. The .gz is cached beside the file. A client that does NOT send Accept-Encoding: gzip (a slicer
+    fetching the URL directly, curl without --compressed) still gets the plain STL, so nothing is broken for them."""
+    if "gzip" not in request.headers.get("Accept-Encoding", ""):
+        return send_file(path, as_attachment=True, download_name=download_name, mimetype="model/stl")
+    gz = path + ".gz"
+    if not os.path.exists(gz) or os.path.getmtime(gz) < os.path.getmtime(path):
+        import gzip as _gz, shutil as _sh
+        tmp = gz + ".part"
+        with open(path, "rb") as fi, _gz.open(tmp, "wb", compresslevel=6) as fo: _sh.copyfileobj(fi, fo)
+        os.replace(tmp, gz)
+    r = send_file(gz, as_attachment=True, download_name=download_name, mimetype="model/stl", conditional=False)   # no range: a partial gzip stream will not inflate
+    r.headers["Content-Encoding"] = "gzip"
+    return r
+
+
 @app.get("/api/stl/<key>/prepare")
 def api_stl_prepare(key):
     """8 Dec 2026: run the slow joint-clearance cut behind a keepalive, so the browser's download GET (which cannot carry
@@ -1185,7 +1203,7 @@ def api_stl(key):
         if not __import__("numpy").isfinite(V).all() or (V.max(0) - V.min(0)).max() > 800:   # 800: the ball joint scales to isopod size
             return jsonify(error="export failed its size check (non-finite or > 800 mm); rebuild this animal"), 500
         tmp = out + ".part"; whole.export(tmp, file_type="stl"); os.replace(tmp, out)   # never serve a half-written file
-    return send_file(out, as_attachment=True, download_name=f"trilobite_{key}.stl")
+    return _send_stl(out, f"trilobite_{key}.stl")
 
 @app.get("/api/coupon/<key>")
 def api_coupon(key):
@@ -1206,7 +1224,7 @@ def api_coupon(key):
         try: cut = CP.coupon(pieces[:3], man["kinematics"]["pivots"], float(man["kinematics"].get("kit", 1.0)))
         except ValueError as ex: return jsonify(error=str(ex)), 400
         tmp = flat + ".part"; trimesh.util.concatenate(cut).export(tmp, file_type="stl"); os.replace(tmp, flat)
-    return send_file(flat, as_attachment=True, download_name=f"trilobite_{key[:10]}_coupon.stl")
+    return _send_stl(flat, f"trilobite_{key[:10]}_coupon.stl")
 
 
 _CACHE_KEY = re.compile(r"[0-9a-f]{10}(-[A-Za-z0-9.]+)*")
