@@ -493,8 +493,9 @@ def sheet(m, P, meas, path, title="TRILOBITE MORPHOSPACE", enrolled=None, cmap="
         _sv = str(P.get("schema", ""))
     spec = _json.dumps({"hash": meas.get("params", ""), "schema": _sv, "instrument": meas.get("instrument", ""),
                         "params": P}, sort_keys=True, default=str)
-    fig.savefig(path, dpi=110, facecolor=BG, metadata={"trilobite": spec}); plt.close(fig)
-    return _light_invert(path) if light else path
+    tmp = path + ".part"; fig.savefig(tmp, dpi=110, facecolor=BG, metadata={"trilobite": spec}); plt.close(fig)
+    if light: _light_invert(tmp)                         # invert on the temp, not the live cache file
+    _os.replace(tmp, path); return path                  # 10 Dec 2026: write the PNG atomically -- a half-written or interrupted sheet is never left at the cache path (the exists-check in api_sheet is outside the lock, so an in-place savefig could be read mid-write -> the intermittent broken blueprint)
 
 if __name__ == "__main__" and len(__import__("sys").argv) > 1 and __import__("sys").argv[1] != "gallery":
     import sys, json
@@ -818,8 +819,9 @@ def isopod_sheet(parts, P, info, path, title="ISOPOD TRILOBITE", cmap="none", li
     st.text(0.50, 0.5, "SHEET 1/1 · mm · 3rd-angle · A3", fontsize=7.5, va="center", ha="center", **mono)
     st.text(0.992, 0.5, f"REV A · {info.get('date', '')} · Claire Choi · Cornell".replace("·  ·", "·"), fontsize=8, va="center", ha="right", **mono)
     spec = _json.dumps({"hash": info.get("params", ""), "schema": info.get("schema", ""), "model": "isopod", "params": P}, sort_keys=True, default=str)
-    fig.savefig(path, dpi=110, facecolor=BG, metadata={"trilobite": spec}); plt.close(fig)
-    return _light_invert(path) if light else path
+    tmp = path + ".part"; fig.savefig(tmp, dpi=110, facecolor=BG, metadata={"trilobite": spec}); plt.close(fig)
+    if light: _light_invert(tmp)                         # invert on the temp, not the live cache file
+    _os.replace(tmp, path); return path                  # 10 Dec 2026: write the PNG atomically -- a half-written or interrupted sheet is never left at the cache path (the exists-check in api_sheet is outside the lock, so an in-place savefig could be read mid-write -> the intermittent broken blueprint)
 
 
 # ---------------------------------------------------------------- gallery mode (prompt 8: absorbs legacy/sheet10.py)

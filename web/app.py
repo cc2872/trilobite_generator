@@ -1061,7 +1061,7 @@ def api_sheet():
             finally: _SYNC_BUILD.reset(tok)
         if not os.path.exists(manifest): return jsonify(error="the build failed; nothing to draw"), 500   # a refused build leaves no manifest
         man = json.load(open(manifest)); png = os.path.join(folder, f"sheet_isopod_{cmap}{lt}.png")   # cache per colormap (+ light)
-        if os.path.exists(png): return jsonify(url=f"/files/{key}/sheet_isopod_{cmap}{lt}.png", measured=False)
+        if os.path.exists(png) and os.path.getsize(png) > 2048: return jsonify(url=f"/files/{key}/sheet_isopod_{cmap}{lt}.png", measured=False)   # a truncated cache PNG (from an interrupted render) is re-drawn, not served broken
         with LOCK:
             parts = [p for p in man.get("parts", []) if "error" not in p]
             if not parts: return jsonify(error="isopod build failed — no parts to draw"), 500
@@ -1083,7 +1083,7 @@ def api_sheet():
         with app.test_request_context(json={"P": P, "joint": "pin"}): api_build()   # the sheet draws the pin build; be explicit now the default is isopod
     man = json.load(open(manifest)); meas = MEASURED.get(phash)   # MEASURED is keyed by the plain param hash (set in /api/measure)
     tag = "measured" if meas else "flat"; png = os.path.join(folder, f"sheet_{tag}_{cmap}{lt}.png")   # cache per colormap (+ light)
-    if os.path.exists(png): return jsonify(url=f"/files/{key}/sheet_{tag}_{cmap}{lt}.png", measured=bool(meas))
+    if os.path.exists(png) and os.path.getsize(png) > 2048: return jsonify(url=f"/files/{key}/sheet_{tag}_{cmap}{lt}.png", measured=bool(meas))   # a truncated cache PNG (interrupted render) is re-drawn, not served broken
     with LOCK:
         names = [p["name"] for p in man["parts"] if "error" not in p]
         meshes = [trimesh.load(os.path.join(folder, f"{n}.stl")) for n in names]
