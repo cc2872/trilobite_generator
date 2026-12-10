@@ -123,7 +123,7 @@ def hook(token, folder, key):
             event(token, "joint", k=k, name=part_name(k, n), n=n)
     return h
 
-def make_blueprint(app, ROOT, PROGRESS, CACHE):
+def make_blueprint(app, ROOT, PROGRESS, CACHE, on_poll=None):
     from flask import Blueprint, jsonify, request, send_file
     bp = Blueprint("grow", __name__)
 
@@ -150,6 +150,9 @@ def make_blueprint(app, ROOT, PROGRESS, CACHE):
         with _LOCK:
             rec = LIVE.get(token)
             if rec is None: return jsonify(started=False, events=[], progress=dict(PROGRESS))
-            return jsonify(started=True, key=rec["key"], done=rec["done"], elapsed=round(time.time() - rec["t0"], 1),
-                           events=rec["events"][since:], progress=dict(PROGRESS))
+            key = rec["key"]; done = rec["done"]; elapsed = round(time.time() - rec["t0"], 1); events = rec["events"][since:]
+        if on_poll and not done:
+            try: on_poll(key)                                    # tell the build manager this build is still being watched (so its reaper doesn't cancel it)
+            except Exception: pass
+        return jsonify(started=True, key=key, done=done, elapsed=elapsed, events=events, progress=dict(PROGRESS))
     return bp
