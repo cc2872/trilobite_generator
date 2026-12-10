@@ -184,6 +184,52 @@ def _build_isopod(P, folder, head=None, body_spec=None, preview=False, print_pre
                   touching=touching, debris_mm3=dropped)
     return out, kin, checks
 LOCK = threading.Lock()          # one build or measurement at a time (the lab workstation has one job's worth of RAM to spare)
+# Restraint so one slow/wedged job can't jam the whole single-job server (10 Dec 2026):
+#  - VISIBILITY: builder_status() (in /api/progress and /api/live) reports what holds the builder, which animal, since
+#    when, and how many requests are waiting -- so "what gives?" is one request, not a guess.
+#  - CAP THE LINE: at most MAX_WAITING requests may queue; beyond that, BuilderBusy -> 503 at once (the page shows it).
+#  - LOCK-WAIT backstop: a waiter gives up after LOCK_WAIT_S and gets 503 rather than hanging forever.
+#  - WATCHDOG (last resort only): if a holder is stuck past BUILD_MAX_S (20 min), exit so Docker (restart: unless-stopped)
+#    brings us back clean. Deliberately long -- a real build must never trip it.
+import contextlib as _contextlib
+LOCK_WAIT_S = 90
+MAX_WAITING = 1                  # at most this many requests queued behind the running job; the rest get "busy, try again"
+BUILD_MAX_S = 1200               # watchdog cap (20 min): last resort for a truly wedged holder only
+_BSTATE = threading.Lock()       # guards the fields below
+_LOCK_HOLDER = None              # {"label", "since"} of whoever holds the builder, or None
+_LOCK_WAITING = 0                # requests currently blocked waiting for the builder
+class BuilderBusy(Exception): pass
+@_contextlib.contextmanager
+def builder_lock(label="", wait=LOCK_WAIT_S, cap=True):
+    global _LOCK_HOLDER, _LOCK_WAITING
+    with _BSTATE:
+        if cap and _LOCK_WAITING >= MAX_WAITING:
+            raise BuilderBusy("the builder already has a job running and one waiting — try again in a moment")
+        _LOCK_WAITING += 1
+    try: got = LOCK.acquire(timeout=wait)
+    finally:
+        with _BSTATE: _LOCK_WAITING -= 1
+    if not got: raise BuilderBusy("the builder is busy with another job right now — try again in a moment")
+    with _BSTATE: _LOCK_HOLDER = {"label": label, "since": time.time()}
+    try: yield
+    finally:
+        with _BSTATE: _LOCK_HOLDER = None
+        LOCK.release()
+def builder_status():
+    """What holds the builder, since when, and how many are waiting -- the visibility the page/operator needs."""
+    with _BSTATE: h = dict(_LOCK_HOLDER) if _LOCK_HOLDER else None; w = _LOCK_WAITING
+    if h: h["held_s"] = round(time.time() - h["since"], 1)
+    return dict(busy=bool(h), holder=h, waiting=w, max_waiting=MAX_WAITING)
+def _builder_watchdog():
+    while True:
+        time.sleep(30)
+        with _BSTATE: h = dict(_LOCK_HOLDER) if _LOCK_HOLDER else None
+        if h and time.time() - h["since"] > BUILD_MAX_S:
+            print(f"[watchdog] builder stuck on {h.get('label')} for {int(time.time()-h['since'])}s (> {BUILD_MAX_S}s) -- exiting for a clean restart", flush=True)
+            os._exit(1)
+threading.Thread(target=_builder_watchdog, daemon=True).start()
+@app.errorhandler(BuilderBusy)
+def _builder_busy(_e): return jsonify(error=str(_e) or "the builder is busy; try again in a moment", busy=True), 503   # synchronous endpoints (sheet, measure, coupon, stl); the keepalive build handles it itself
 MEASURED = {}                    # param hash -> last instrument result (so the sheet can carry the reading and the enrolled pose)
 PROGRESS = {"done": 0, "total": 0}   # parts finished in the build now running; the page polls it for its loading count
                                      # (one build at a time, held by LOCK, so a single global is enough)
@@ -643,7 +689,7 @@ def api_drawing_save(name):
         _iso_key(R["P"], R["head"], R["body"])                                              # the build's own validation (rows, head)
     except (KeyError, ValueError) as ex: return jsonify(error=_msg(ex)), 400
     rec["drawing"] = D
-    with LOCK:
+    with builder_lock():
         tmp = f + ".part"; json.dump(rec, open(tmp, "w"), indent=1, sort_keys=True); os.replace(tmp, f)
     mirrored = {}
     try:
@@ -726,7 +772,7 @@ def api_head_diagram():
 def loading_gif(): return send_file(os.path.join(ROOT, "web", "loading.gif"))
 
 @app.get("/api/progress")
-def api_progress(): return jsonify(PROGRESS)
+def api_progress(): return jsonify(dict(PROGRESS, builder=builder_status()))   # done/total of the running build + what holds the builder, since when, how many waiting
 
 # eye configurations offered as a single dropdown in the head cell, built from the schema's own CHARACTERS bundles
 EYE_TYPES = ["holochroalEyes", "schizochroalEyes", "pelagicEyes", "stalkedEyes", "eyesLost"]
@@ -946,7 +992,7 @@ def api_build():
             """The build itself -> (HTTP status, the manifest's JSON text)."""
             live = body.get("live") if (GROW.valid(body.get("live")) and not preview) else None   # 10 Dec 2026: /grow watches this build (web/grow.py)
             if live: GROW.start(live, key); GROW.event(live, "queued")    # seen at once, so the page can say it waits for the builder
-            with LOCK:
+            with builder_lock(label="build " + key):
                 if os.path.exists(manifest):                       # built while we waited: the page replays it from the manifest
                     if live: GROW.event(live, "cached")
                     PROGRESS.update(done=n_parts); return 200, open(manifest, encoding="utf-8").read()
@@ -980,7 +1026,7 @@ def api_build():
     PROGRESS.update(done=0, total=n_parts)
     if os.path.exists(manifest):
         PROGRESS.update(done=n_parts); return send_file(manifest)
-    with LOCK:
+    with builder_lock():
         if os.path.exists(manifest):
             PROGRESS.update(done=n_parts); return send_file(manifest)
         t0 = time.time(); os.makedirs(folder, exist_ok=True); bnotes = []; out = []
@@ -1031,7 +1077,7 @@ def _measure(P, notes, source):
     """Run the instrument on P (one at a time), remember the reading for the sheet, and record the animal. The page
     and the agent interface (web/agent.py) both measure through here."""
     _record_point(P)                                       # the measured animal is a prism point too (31 Oct 2026)
-    with LOCK:
+    with builder_lock():
         r, B = I.read(P)
     r = {k: v for k, v in r.items() if k not in ("scan_trace",)}
     r.update(kinematics=_kinematics(P), schema_notes=notes)
@@ -1062,7 +1108,7 @@ def api_sheet():
         if not os.path.exists(manifest): return jsonify(error="the build failed; nothing to draw"), 500   # a refused build leaves no manifest
         man = json.load(open(manifest)); png = os.path.join(folder, f"sheet_isopod_{cmap}{lt}.png")   # cache per colormap (+ light)
         if os.path.exists(png) and os.path.getsize(png) > 2048: return jsonify(url=f"/files/{key}/sheet_isopod_{cmap}{lt}.png", measured=False)   # a truncated cache PNG (from an interrupted render) is re-drawn, not served broken
-        with LOCK:
+        with builder_lock(label="sheet " + key):
             parts = [p for p in man.get("parts", []) if "error" not in p]
             if not parts: return jsonify(error="isopod build failed — no parts to draw"), 500
             meshes = [trimesh.load(os.path.join(folder, f"{p['name']}.stl")) for p in parts]
@@ -1084,7 +1130,7 @@ def api_sheet():
     man = json.load(open(manifest)); meas = MEASURED.get(phash)   # MEASURED is keyed by the plain param hash (set in /api/measure)
     tag = "measured" if meas else "flat"; png = os.path.join(folder, f"sheet_{tag}_{cmap}{lt}.png")   # cache per colormap (+ light)
     if os.path.exists(png) and os.path.getsize(png) > 2048: return jsonify(url=f"/files/{key}/sheet_{tag}_{cmap}{lt}.png", measured=bool(meas))   # a truncated cache PNG (interrupted render) is re-drawn, not served broken
-    with LOCK:
+    with builder_lock():
         names = [p["name"] for p in man["parts"] if "error" not in p]
         meshes = [trimesh.load(os.path.join(folder, f"{n}.stl")) for n in names]
         # parts are built in their own frames (front hinge at y = 0): place them at rest before drawing
@@ -1119,7 +1165,7 @@ def _cleared_pieces(folder, man):
 
     if all(os.path.exists(cp) for cp in cut_paths):
         return _load()
-    with LOCK:                                                              # one cut at a time (RAM); recheck in case another request just did it
+    with builder_lock(label="cut " + os.path.basename(folder)):                       # one cut at a time (RAM); recheck in case another request just did it
         if all(os.path.exists(cp) for cp in cut_paths):
             return _load()
         import clearance as CL
