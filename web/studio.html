@@ -53,6 +53,7 @@
   #sheetback{position:absolute;left:16px;top:14px;z-index:6;background:var(--bg);color:var(--ink);border:1px solid var(--ink);padding:8px 14px;font:inherit;font-family:var(--mono);font-size:11px;letter-spacing:.08em;text-transform:uppercase;cursor:pointer} #sheetback:hover{background:var(--soft)}
   #sheettoggle{position:absolute;left:50%;top:14px;transform:translateX(-50%);z-index:6;display:flex;border:1px solid var(--line)} #sheettoggle button{background:var(--bg);color:var(--mid);border:none;border-right:1px solid var(--line);padding:8px 14px;font:inherit;font-family:var(--mono);font-size:11px;letter-spacing:.08em;text-transform:uppercase;cursor:pointer} #sheettoggle button:last-child{border-right:none} #sheettoggle button.on{background:var(--ink);color:var(--bg)}
   #view3dframe,#prismframe{display:none;width:100%;height:100%;border:0;background:var(--bg)}
+  #growframe{display:none;position:absolute;inset:0;width:100%;height:100%;border:0;background:var(--bg)}   /* the build-as-ontogeny waiting screen (web/grow.html, follow mode); also the 3D view once it morphs */
   #sheetmenu{position:absolute;right:16px;top:14px;z-index:6;background:var(--bg);color:var(--ink);border:1px solid var(--line);padding:8px 14px;font-family:var(--mono);font-size:11px;letter-spacing:.08em;text-decoration:none;text-transform:uppercase}
   #sheetmenu:hover{border-color:var(--ink)}
   #sheetwait{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--mid);font-family:var(--mono);font-size:11px;letter-spacing:.14em;text-transform:uppercase;pointer-events:none}
@@ -97,7 +98,7 @@
   <div class="status" id="status"></div>
   <div class="links" id="links"></div>
 </div>
-<div id="stage"><div class="kv" id="kv"></div><button id="embedbuild" title="build the blueprint and 3D in the generator">build - blueprint + 3d</button><div id="sheetwrap"><button id="sheetback">← editor</button><a id="sheetmenu" href="/tree" style="display:none">blueprints</a><span id="sheetwait" style="display:none">building blueprint…</span><span id="sheettoggle"><button id="toblue" class="on">blueprint</button><button id="to3d">view 3d</button><button id="tosprism" title="where this animal sits in the morphospace prism">prism</button></span><img id="sheetimg" alt="blueprint"><iframe id="view3dframe" title="3D view"></iframe><iframe id="prismframe" title="prism"></iframe></div></div>
+<div id="stage"><div class="kv" id="kv"></div><button id="embedbuild" title="build the blueprint and 3D in the generator">build - blueprint + 3d</button><div id="sheetwrap"><button id="sheetback">← editor</button><a id="sheetmenu" href="/tree" style="display:none">blueprints</a><span id="sheetwait" style="display:none">building blueprint…</span><span id="sheettoggle"><button id="toblue" class="on">blueprint</button><button id="to3d">view 3d</button><button id="tosprism" title="where this animal sits in the morphospace prism">prism</button></span><img id="sheetimg" alt="blueprint"><iframe id="view3dframe" title="3D view"></iframe><iframe id="growframe" title="building"></iframe><iframe id="prismframe" title="prism"></iframe></div></div>
 
 <script>
 const $=id=>document.getElementById(id);
@@ -108,7 +109,8 @@ const S={ preset:'diagram', head:'diagram', savedBody:null, savedHead:null,
 const fmt=v=>Number.isInteger(v)?String(v):(+v).toFixed(Math.abs(v)<1?3:(Math.abs(v)<10?2:1));
 function status(t,bad){ $('status').textContent=t||''; $('status').classList.toggle('busy',!!bad); }
 // a build (STL download + the 3D embed) belongs to one exact animal; any edit after it makes both stale, so drop them (13 Oct 2026)
-function invalidateBuild(){ if(!S.built) return; S.built=null; $('links').innerHTML=''; status('edited - rebuild to download / view 3D',false); }
+function invalidateBuild(){ const gf=$('growframe'); if(gf){ gf.removeAttribute('src'); gf.dataset.builtkey=''; } S.growReady=false; $('stage').classList.remove('grow-building');   // the grow animation belonged to the old build
+  if(!S.built) return; S.built=null; $('links').innerHTML=''; status('edited - rebuild to download / view 3D',false); }
 // when embedded in the generator, stream the live head + body so the host's Build/sheet/3D use them (12 Oct 2026)
 function postState(){ try{ if(window.parent && window.parent!==window) window.parent.postMessage({type:'trilo-studio', preset:S.preset, head:S.head, headOutline:S.headOutline, headFace:S.headFace, spec:S.spec}, '*'); }catch(_){} }
 const EMBED=(()=>{ try{ return !!(window.parent && window.parent!==window); }catch(_){ return true; } })();   // inside the generator's iframe: show only the drawing, hand Build to the host
@@ -378,15 +380,30 @@ $('saveHeadBtn').onclick=async()=>{ const name=$('savehead').value.trim(); if(!n
 $('del').onclick=async()=>{ if(!S.savedBody) return; const n=S.savedBody; const r=await fetch('/api/bodies/'+encodeURIComponent(n),{method:'DELETE'}); if(!r.ok){ status('delete failed',true); return; } status(`deleted ${n}`); loadAll(S.preset,null,'plain'); };
 $('copy').onclick=()=>{ const txt=JSON.stringify({preset:S.preset, head:{style:S.head, outline:S.headOutline, face:S.headFace}, body:S.spec}); const ta=$('json'); ta.value=txt; ta.style.display='block'; ta.select(); try{ navigator.clipboard.writeText(txt); status('copied'); }catch(_){ status('select and copy'); } };
 const headArg=()=>(Object.keys(S.headOutline).length||Object.keys(S.headFace).length||S.savedHead||S.head!=='crescent')?{style:S.head, outline:S.headOutline, face:S.headFace}:null;
+// the build-as-ontogeny waiting screen (web/grow.html, follow mode): it overlays the view while the server builds, then
+// on done it morphs into the 3D view; on the blueprint tab it is hidden to reveal the sheet drawn underneath.
+function _rndTok(){ return Math.random().toString(36).slice(2,12)+Date.now().toString(36); }
+function curView(){ return $('to3d').classList.contains('on')?'3d':($('tosprism').classList.contains('on')?'prism':'blue'); }
+function openGrow(token){ const gf=$('growframe'); gf.dataset.builtkey='';
+  gf.src='/grow?embed=1&view=3d&token='+encodeURIComponent(token)+'&preset='+encodeURIComponent(S.preset);   // view=3d: it morphs to a 3/4 view on done
+  $('stage').classList.add('grow-building'); $('sheetwait').style.display='none'; $('sheetwrap').style.display='flex'; setView(curView()); }
+function revealBuilt(){ if(S.growReady) return; S.growReady=true; $('stage').classList.remove('grow-building');
+  if(S.built) $('growframe').dataset.builtkey=S.built; setView(curView()); }
+addEventListener('message',ev=>{ const d=ev.data||{}; if(d.type==='grow-done') revealBuilt(); });
+
 $('build').onclick=async()=>{ const b=$('build'); b.disabled=true; const t0=Date.now(); const tick=setInterval(()=>status(`building - ${Math.round((Date.now()-t0)/1000)} s`,true),500);
+  const token=_rndTok(); S.growReady=false; S.built=null; openGrow(token);
   try{ const P=S.P||await (await fetch('/api/preset/'+encodeURIComponent(S.preset))).json();
-    const r=await fetch('/api/build',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({P, joint:'isopod', head:headArg(), body:S.spec})}); const m=await r.json(); clearInterval(tick);
-    if(!r.ok||!m.parts||!m.parts.length){ status('build failed - '+((m.build_notes||[]).map(n=>n[2]).join('; ')||m.error||r.status),true); }
+    const r=await fetch('/api/build',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({P, joint:'isopod', head:headArg(), body:S.spec, live:token})}); const m=await r.json(); clearInterval(tick);
+    try{ $('growframe').contentWindow.postMessage({type:'grow-build', manifest:m}, '*'); }catch(_){}
+    if(!r.ok||!m.parts||!m.parts.length){ status('build failed - '+((m.build_notes||[]).map(n=>n[2]).join('; ')||m.error||r.status),true); $('stage').classList.remove('grow-building'); setView(curView()); }
     else{ const bad=m.parts.filter(p=>!p.watertight||p.bodies!==1).length; status(`built ${m.parts.length} pieces in ${m.build_seconds} s${bad?` - ${bad} not watertight`:''}`,!!bad);
       S.built=m.key;                                                                     // this STL + the 3D embed now belong to this exact animal; an edit drops them (invalidateBuild)
       $('links').innerHTML=`<a href="/api/stl/${m.key}" onclick="trilobiteDownloadSTL('${m.key}', status); return false;">download STL (all pieces, print mm)</a> - <a href="/api/coupon/${m.key}" title="the head joint and the first body joint as built, cut to a strip: print it first to see that the joints move">test coupon</a>`;
-      try{ status('drawing blueprint…',true); S._sheetReq={P, joint:'isopod', cmap:'none', head:headArg(), body:S.spec}; const sj=await drawSheet(); if(sj&&sj.url){ showSheet(sj.url); status(`built - ${m.parts.length} pieces - blueprint ready`,false); } else status('built - blueprint failed',true); }catch(_){ status('built - blueprint failed',true); } }
-  }catch(e){ clearInterval(tick); status('build failed - '+e,true); } b.disabled=false; };
+      try{ S._sheetReq={P, joint:'isopod', cmap:'none', head:headArg(), body:S.spec}; const sj=await drawSheet(); if(sj&&sj.url) $('sheetimg').src=sj.url+(sj.url.indexOf('?')>=0?'&':'?')+'t='+Date.now(); }catch(_){}
+      setTimeout(()=>{ if(!S.growReady) revealBuilt(); }, 12000);                          // if grow never signals done (failed to load), reveal the result anyway
+    } }
+  catch(e){ clearInterval(tick); status('build failed - '+e,true); $('stage').classList.remove('grow-building'); setView(curView()); } b.disabled=false; };
 function showSheet(url){ $('sheetwait').style.display='none'; $('sheetimg').src=url+(url.indexOf('?')>=0?'&':'?')+'t='+Date.now(); setView('blue'); $('sheetwrap').style.display='flex'; }   // Build shows the blueprint over the drawing; "← editor" returns to editing
 // the blueprint sheet for the current build, dark-on-paper or white-on-black per the switch (24 Nov 2026)
 async function drawSheet(){ if(!S._sheetReq) return null; try{ const body=Object.assign({}, S._sheetReq, {light:!!(window.TriloTheme&&window.TriloTheme.isLight())});
@@ -394,13 +411,18 @@ async function drawSheet(){ if(!S._sheetReq) return null; try{ const body=Object
 window.TriloTheme && window.TriloTheme.onChange(async()=>{   // the 3D + prism iframes follow via theme.js relay; redraw the blueprint image if that view is up
   if($('sheetwrap').style.display!=='none' && $('toblue').classList.contains('on')){ const sj=await drawSheet(); if(sj&&sj.url) showSheet(sj.url); } });
 function _draft(){ try{ sessionStorage.setItem('trilo_body_draft', JSON.stringify({preset:S.preset, head:S.head, headOutline:S.headOutline, headFace:S.headFace, spec:S.spec, P:S.P})); }catch(_){} }
-function setView(v){   // 31 Oct 2026: three sheet views -- 'blue' (blueprint), '3d' (the generator's viewer), 'prism' (where this point sits)
-  $('sheetimg').style.display=v==='blue'?'block':'none';
-  const f=$('view3dframe'), pf=$('prismframe'); f.style.display=v==='3d'?'block':'none'; pf.style.display=v==='prism'?'block':'none';
-  if(v==='3d'){ _draft();
-    const want='/generator?preset='+encodeURIComponent(S.preset)+(S.head&&S.head!=='crescent'?'&head='+encodeURIComponent(S.head):'')+'&bodydraft=1&only3d=1'+(S.built?'&sig='+encodeURIComponent(S.built):'');   // the generator's proven 3D, panel hidden; sig=build key so a rebuilt animal reloads the iframe
+function setView(v){   // 'blue' (blueprint), '3d' (the morphed grow, else the generator's viewer), 'prism'. While building, grow overlays all.
+  const building=$('stage').classList.contains('grow-building');
+  const gf=$('growframe'), f=$('view3dframe'), pf=$('prismframe');
+  const grow3d = !building && v==='3d' && S.built && gf.dataset.builtkey===S.built;   // this build's grow morphed into its 3D view
+  $('sheetimg').style.display=(v==='blue'&&!building)?'block':'none';
+  gf.style.display=(building||grow3d)?'block':'none'; gf.style.zIndex=building?8:4;    // overlay on top while building; the 3D layer afterwards
+  f.style.display=(v==='3d'&&!building&&!grow3d)?'block':'none';
+  pf.style.display=(v==='prism'&&!building)?'block':'none';
+  if(v==='3d'&&!building&&!grow3d){ _draft();                                          // no grow for this build yet: the generator's proven 3D (honours the edit draft)
+    const want='/generator?preset='+encodeURIComponent(S.preset)+(S.head&&S.head!=='crescent'?'&head='+encodeURIComponent(S.head):'')+'&bodydraft=1&only3d=1'+(S.built?'&sig='+encodeURIComponent(S.built):'');
     if(f.getAttribute('src')!==want) f.setAttribute('src',want); }
-  if(v==='prism'){ _draft();
+  if(v==='prism'&&!building){ _draft();
     const fp=JSON.stringify([S.preset,S.head,S.headOutline,S.headFace,S.spec,S.P]);   // reload the prism only when the animal actually changed (it reads the draft to mark 'you')
     if(pf._fp!==fp){ pf._fp=fp; pf.setAttribute('src','/prism?mine=1&embed=1&sig='+Date.now()); } }
   $('toblue').classList.toggle('on',v==='blue'); $('to3d').classList.toggle('on',v==='3d'); $('tosprism').classList.toggle('on',v==='prism'); }
