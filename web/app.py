@@ -44,6 +44,7 @@ BUILD_SIG = _build_sig("assemble.py", "joints/pin.py", "joints/flexi.py", "joint
 # the isopod model is a separate builder (isopod_model/); its own source hash keys its cache half
 ISOPOD_SIG = _build_sig("isopod_model/body.py", "isopod_model/clearance.py", "isopod_model/rows.py", "isopod_model/crescent_head.py", "anatomy/head_crescent.py", "joints/ball.py", "mesh.py", "fields.py")
 SHAPED_SIG = _build_sig("isopod_model/body.py", "isopod_model/clearance.py", "isopod_model/rows.py", "isopod_model/shaped_head.py", "isopod_model/head_styles.py", "anatomy/head_crescent.py", "joints/ball.py", "mesh.py", "fields.py")
+SHEET_SIG = _build_sig("blueprint.py")   # 10 Dec 2026: in the sheet PNG name, so a blueprint change regenerates sheets even when the build cache is persisted across deploys
 def _isopod_body():
     """Import isopod_model/body.py (its intra-package `import crescent_head` needs isopod_model on sys.path)."""
     d = os.path.join(ROOT, "isopod_model")
@@ -1175,8 +1176,8 @@ def api_sheet():
                 with app.test_request_context(json={"P": P, "joint": "isopod", "head": head, "body": bspec}): api_build()
             finally: _SYNC_BUILD.reset(tok)
         if not os.path.exists(manifest): return jsonify(error="the build failed; nothing to draw"), 500   # a refused build leaves no manifest
-        man = json.load(open(manifest)); png = os.path.join(folder, f"sheet_isopod_{cmap}{lt}.png")   # cache per colormap (+ light)
-        if os.path.exists(png) and os.path.getsize(png) > 2048: return jsonify(url=f"/files/{key}/sheet_isopod_{cmap}{lt}.png", measured=False)   # a truncated cache PNG (from an interrupted render) is re-drawn, not served broken
+        man = json.load(open(manifest)); png = os.path.join(folder, f"sheet_isopod_{cmap}{lt}_{SHEET_SIG}.png")   # cache per colormap (+ light) + blueprint-source hash
+        if os.path.exists(png) and os.path.getsize(png) > 2048: return jsonify(url=f"/files/{key}/"+os.path.basename(png), measured=False)   # a truncated cache PNG (from an interrupted render) is re-drawn, not served broken
         with builder_lock(label="sheet " + key):
             parts = [p for p in man.get("parts", []) if "error" not in p]
             if not parts: return jsonify(error="isopod build failed — no parts to draw"), 500
@@ -1190,15 +1191,15 @@ def api_sheet():
                         kit=kin.get("kit"),                                                     # 10 Nov 2026: the joint kit as printed (x the isopod's)
                         date=time.strftime("%Y-%m-%d"))
             blueprint.isopod_sheet(meshes, P, info, png, cmap=cmap, light=light)
-        return jsonify(url=f"/files/{key}/sheet_isopod_{cmap}{lt}.png", measured=False)
+        return jsonify(url=f"/files/{key}/"+os.path.basename(png), measured=False)
     P, notes = schema.coerce_report(body.get("P", {}), base=schema.table_defaults())
     phash = schema.param_hash(P); key = phash + "-b" + BUILD_SIG   # the sheet draws the default (pin) build; key must match api_build's
     folder = os.path.join(CACHE, key); manifest = os.path.join(folder, "manifest.json")
     if not os.path.exists(manifest):
         with app.test_request_context(json={"P": P, "joint": "pin"}): api_build()   # the sheet draws the pin build; be explicit now the default is isopod
     man = json.load(open(manifest)); meas = MEASURED.get(phash)   # MEASURED is keyed by the plain param hash (set in /api/measure)
-    tag = "measured" if meas else "flat"; png = os.path.join(folder, f"sheet_{tag}_{cmap}{lt}.png")   # cache per colormap (+ light)
-    if os.path.exists(png) and os.path.getsize(png) > 2048: return jsonify(url=f"/files/{key}/sheet_{tag}_{cmap}{lt}.png", measured=bool(meas))   # a truncated cache PNG (interrupted render) is re-drawn, not served broken
+    tag = "measured" if meas else "flat"; png = os.path.join(folder, f"sheet_{tag}_{cmap}{lt}_{SHEET_SIG}.png")   # cache per colormap (+ light) + blueprint-source hash
+    if os.path.exists(png) and os.path.getsize(png) > 2048: return jsonify(url=f"/files/{key}/"+os.path.basename(png), measured=bool(meas))   # a truncated cache PNG (interrupted render) is re-drawn, not served broken
     with builder_lock():
         names = [p["name"] for p in man["parts"] if "error" not in p]
         meshes = [trimesh.load(os.path.join(folder, f"{n}.stl")) for n in names]
@@ -1213,7 +1214,7 @@ def api_sheet():
             mats = I.transforms_deg(P, float(meas["theta_joint_deg"]))
             enrolled = trimesh.util.concatenate([mm.copy().apply_transform(T) for mm, T in zip(meshes, mats)])
         blueprint.sheet(flat, P, m, png, enrolled=enrolled, cmap=cmap, light=light)
-    return jsonify(url=f"/files/{key}/sheet_{tag}_{cmap}{lt}.png", measured=bool(meas))
+    return jsonify(url=f"/files/{key}/"+os.path.basename(png), measured=bool(meas))
 
 def _cleared_pieces(folder, man):
     """The build's isopod pieces with the joint-clearance cut (clearance.open_tight) applied, cached as <name>.cut.stl

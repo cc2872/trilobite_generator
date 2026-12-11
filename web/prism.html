@@ -328,6 +328,9 @@ function fit() { const P = cur.P; const sc = { c: 0.06, p: 0.10, n: 2.5 };
     `nearest fossil <b>${nf.genus}</b> (${nf.order}) - ${near} of ${made.length} made animals close by` + bl; }
 
 function b64(o) { return btoa(unescape(encodeURIComponent(JSON.stringify(o)))); }
+addEventListener("message", e => {   // the embedded 3D viewer's "View sheet" (10 Dec 2026): prism has no sheet of its own, so open the animal's blueprint in the studio
+  if (e && e.data && e.data.type === "show-blueprint" && cur) window.open("/studio?preset=" + encodeURIComponent(cur.preset) + "&view=blueprint", "_blank");
+});
 function build() { if (!cur || EMBED) return;                                     // embedded (studio's 3rd view): mark the point only, never build
   const P = cur.P, frame = $("view");
   if (!cur.mine) { try { sessionStorage.setItem("trilo_body_draft", JSON.stringify({ preset: cur.preset, P })); } catch (_) {} }

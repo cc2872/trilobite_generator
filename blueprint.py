@@ -14,6 +14,10 @@ RELIEF_ALPHA = 0.5   # the relief field sits semi-transparent under the blueprin
 BED_MM = 256         # target print bed (square), mm — common desktop FDM; the sheet flags a specimen that won't fit
 ISO_BALL_D, ISO_CLEAR = 11.5, 0.244   # 10 Nov 2026: the isopod kit's ball diameter and ball-socket clearance at 1:1 (isopod_model/body.py); x the kit
 
+def _clip(s, n):
+    """Truncate to n characters on a word boundary (… where cut), so the sheet's HEAD line never breaks mid-word."""
+    return s if len(s) <= n else (s[:n].rsplit(" ", 1)[0] or s[:n - 1]) + "…"
+
 def _light_invert(path):
     """Re-save a rendered sheet dark-on-light (24 Nov 2026): invert HSL lightness while keeping hue and
     saturation, so the black ground becomes white paper and the white ink becomes near-black, yet the
@@ -808,7 +812,7 @@ def isopod_sheet(parts, P, info, path, title="ISOPOD TRILOBITE", cmap="none", li
              f" overhang  {100 * oh:4.1f} % of area > {OVERHANG_DEG:.0f}°" if oh == oh else " overhang  —", "",
              "MORPHOSPACE", f" ceph {gv('cephFrac'):.2f}  pyg {gv('pygFrac'):.2f}  axis {gv('axisFrac'):.2f}  glab {gv('glabInflate'):.2f}",
              f" eye  {gv('eyeSize'):.2f}/{gv('eyePos'):.2f}  genalSp {gv('genalSpine'):.2f}  pygSp {gv('pygSpine'):.2f}", "",
-             f"HEAD     {head_s}"[:50], *body_s, "",
+             _clip(f"HEAD     {head_s}", 50), *body_s, "",
              f"SCHEMA {info.get('schema', '—')} · REV A · BUILD {info.get('build_seconds', '—')} s"]
     ax4.set_title("    " + title, fontsize=8, loc="left", **mono)
     ax4.text(0.03, 0.97, "\n".join(lines), fontsize=5.9, va="top", ha="left", linespacing=1.42, transform=ax4.transAxes, **mono)
