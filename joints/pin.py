@@ -49,10 +49,19 @@ def _band(P, port):
     return band, reach
 
 # ---------------------------------------------------------------- the template
-def cut(body, env, P, port, bevel_deg=None):
+FIT_BAND = True           # 11 Dec 2026: a part the rule above leaves in more than one body is rebuilt with the band narrowed
+                          # to the widest that leaves it whole (assemble._fit_band). A part that is whole under the rule is
+                          # never touched, so every animal that built before builds exactly as before.
+def band_range(P, port):
+    """(least, rule): the narrowest band a joint can have (the hinge's own width) and the band the rule gives."""
+    return hinge_width(P) + 2.0, _band(P, port)[0]
+
+def cut(body, env, P, port, bevel_deg=None, band_cap=None):
     """parts.add_hinge, unchanged: knuckles, barrel, bore, stop block and the bevel wedge on one edge.
-    bevel_deg = None uses the printed stop P['maxAngle']; the instrument passes its own fixed bevel."""
+    bevel_deg = None uses the printed stop P['maxAngle']; the instrument passes its own fixed bevel.
+    band_cap: the bevel band no wider than this (assemble._fit_band); None = the rule's band."""
     band, reach = _band(P, port)
+    if band_cap is not None: band = min(band, float(band_cap)) if not (port.overspan and band_cap > band) else float(band_cap)   # (the overspanning joint may also be given a wider band)
     out = M.hinge(body, env, y_axis=port.y, rear=port.rear, zh=hinge_z(P), Wh=hinge_width(P), barrel_r=P["barrelR"],
                   clearance=P["clearance"], n_knuckles=int(P["nKnuckles"]), ring_top=ring_top(P), wall=P["wall"],
                   bore_d=P["boreDia"], band=band, reach=reach,

@@ -53,6 +53,46 @@ def _finish(body, mod, P, S, T, notes=None, skip=()):
             body = M.union(body, *solids)
     return body
 
+FIT_BAND = True      # False: every joint's band as its rule gives it, whatever it strands (the build before 11 Dec 2026)
+BAND_STEP = 0.5      # mm: how finely the widest whole band is found
+
+
+def _fit_band(as_built, make, blank, J, P, ports, name="", notes=None):
+    """11 Dec 2026. A joint's bevel band is a strip of fixed rule-given width cut from under the plate's edge. Where the
+    animal's own outline does not fit the rule -- a tip swept back behind the cut, a spine rooted on the corner the band
+    removes -- the cut leaves the tip or the spine as a body of its own and the part cannot be measured. Here the band of
+    the joint that does it is narrowed to the widest (to BAND_STEP) that leaves the part one body, less one wall thickness
+    each side so what holds the tip is not a hair. (The one joint whose band is meant to span the whole plate, the last
+    segment's rear, is first tried at the plate's real width.) The rule's band is tried first and kept whenever it works;
+    a part no band makes whole is returned as built (its fault is not the band)."""
+    whole = lambda m: len(M.bodies(m)) == 1
+    rng = {k: J.band_range(P, ports[k]) for k in ports}
+    for k in ports:                                    # the joint whose band is meant to span the whole plate (the last segment's
+        if not getattr(ports[k], "overspan", False): continue          # rear): first the plate's real width, tips and all
+        full = 2.0 * float(np.abs(blank.vertices[:, 0]).max()) + 2.0
+        if full > rng[k][1]:
+            m = make({k: full})
+            if whole(m):
+                if notes is not None: notes.append((name, "band fitted", f"{k} {rng[k][1]:.1f} -> {full:.1f} mm (the plate's whole width)"))
+                return m
+    for keys in [(k,) for k in ports] + ([tuple(ports)] if len(ports) > 1 else []):    # one joint alone, then both together
+        least = make({k: rng[k][0] for k in keys})
+        if not whole(least): continue
+        lo, hi, best = 0.0, 1.0, least                 # t: 0 = the least band, 1 = the rule's; whole at lo, not at hi
+        span = max(rng[k][1] - rng[k][0] for k in keys)
+        while (hi - lo) * span > BAND_STEP:
+            t = 0.5 * (lo + hi); m = make({k: rng[k][0] + t * (rng[k][1] - rng[k][0]) for k in keys})
+            if whole(m): lo, best = t, m
+            else: hi = t
+        caps = {k: max(rng[k][0], rng[k][0] + lo * (rng[k][1] - rng[k][0]) - 2.0 * float(P["wall"])) for k in keys}
+        m = make(caps)
+        if whole(m): best = m
+        else: caps = {k: rng[k][0] + lo * (rng[k][1] - rng[k][0]) for k in keys}
+        if notes is not None: notes.append((name, "band fitted", ", ".join(f"{k} {rng[k][1]:.1f} -> {caps[k]:.1f} mm" for k in keys)))
+        return best
+    return as_built
+
+
 def _skip_for(J, opts):
     """Ornaments a joint's overhang pass supplies instead of the part builder (they reach over later parts)."""
     if J.MEASURED: return ()
@@ -69,13 +109,19 @@ def part(P, name, joint="pin", bevel_deg=None, grid=None, notes=None, opts=None,
     mod, S, ports, g, i = _module_and_plan(P, name, notes); grid = grid or g
     if J.BASE == "shell": body, env = mod.shell(P, S, grid)
     else:                 body = mod.solid(P, S, grid); env = None
-    T = np.eye(4)
-    for key in ("rear", "front"):                      # rear first, then front: the 11 Sep order
-        if key not in ports: continue
-        kw = dict(bevel_deg=bevel_deg) if J.MEASURED else dict(opts or {})
-        body, T1 = J.cut(body, env, P, ports[key], **kw)
-        T = T1 @ T
-    body = _finish(body, mod, P, S, T, notes, skip)
+    blank = body                                       # the uncut shell or solid: every trial below starts from it
+    def make(caps):                                    # the part with each joint's band capped (caps: {} = the joint's own rule)
+        b = blank; T = np.eye(4)
+        for key in ("rear", "front"):                  # rear first, then front: the 11 Sep order
+            if key not in ports: continue
+            kw = dict(bevel_deg=bevel_deg) if J.MEASURED else dict(opts or {})
+            if caps.get(key) is not None: kw["band_cap"] = caps[key]
+            b, T1 = J.cut(b, env, P, ports[key], **kw)
+            T = T1 @ T
+        return _finish(b, mod, P, S, T, notes, skip)
+    body = make({})
+    if getattr(J, "FIT_BAND", False) and FIT_BAND and len(M.bodies(body)) > 1:
+        body = _fit_band(body, make, blank, J, P, ports, name, notes)
     if name == "head" and not J.MEASURED and not (opts or {}).get("overhangs", True) and hasattr(J, "stand_in_genal_horn"):
         horns = J.stand_in_genal_horn(P, S, opts)                    # legacy: no overhang pass, a stub horn instead of the arm
         if horns: body = M.union(body, *horns)
