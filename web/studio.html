@@ -60,7 +60,7 @@
   @media (max-width:760px){                                   /* mobile: the drawing on top, the controls below, the page scrolls */
     html,body{height:auto;overflow:auto}
     body{grid-template-columns:1fr;min-height:100%}
-    #stage{order:0;height:56vh;min-height:300px;border-bottom:1px solid var(--line)}
+    #stage{order:0;height:max(56vh,165vw);max-height:150vh;min-height:300px;border-bottom:1px solid var(--line)}   /* 11 Dec 2026: room for the radius of curvature under the plan */
     .panel{order:1;border-right:none;overflow:visible;max-height:none;padding:14px 14px 24px}
     .edits{max-height:none}
   }
@@ -454,7 +454,7 @@ $('generator').onclick=async()=>{ const b=$('generator'); b.disabled=true; const
 
 // ---------- the drawing ----------
 new p5(s=>{
-  const stage=$('stage'); let W,H,px,ox,oy,oxE; let HP=[]; const ZX=1.0;
+  const stage=$('stage'); let W,H,px,ox,oy,oxE; let HP=[]; const ZX=1.0; let RLAY='none', RBOX=null, REXT=null, TOUCH=false;   // RLAY/RBOX: where the radius drawing goes (fit)
   s.setup=()=>{ const c=s.createCanvas(stage.clientWidth,stage.clientHeight); c.parent(stage); s.textFont('IBM Plex Mono'); s.textSize(10); };
   s.windowResized=()=>s.resizeCanvas(stage.clientWidth,stage.clientHeight);
   const headScale=()=>{ const w0=S.BD.rows[0].row.width; return w0*(S.HD&&S.HD.diagram.size?S.HD.diagram.size.width_vs_thorax:1.15); };
@@ -467,7 +467,13 @@ new p5(s=>{
     const hreach=(S.HD&&S.HD.diagram.outline)?Math.max(...S.HD.diagram.outline.map(p=>p[1]))*headScale():0;   // how far back the head (its spine) reaches, model mm
     let treach=0, txw=0; for(const q of tailList()){ const yaw=Math.atan2(q.dir[0],q.dir[1])*180/Math.PI; const pts=arcPts([q.root[0],q.root[1],0.6],q.len,yaw,0,q.rise,q.roll,8); for(const p_ of pts){ treach=Math.max(treach,p_[1]); txw=Math.max(txw,Math.abs(p_[0])); } }   // the tail's spines
     for(const q of freeList()){ const pts=arcPts([q.x,q.y,q.z],q.len,q.yaw,freeAngles(q.rise)[0],freeAngles(q.rise)[1]+(+q.bend||0),q.roll,8,q.hook,q.turn_at); for(const p_ of pts){ treach=Math.max(treach,p_[1]); txw=Math.max(txw,Math.abs(p_[0])); } }
-    px=Math.min((H-80)/(Math.max(L,hreach,treach)+hl+6), (W-150)/(2*Math.max(xw,txw)+ZX*zmax+30)); ox=46+Math.max(xw,txw)*px; oy=40+hl*px; oxE=ox+Math.max(xw,txw)*px+30; }
+    // 11 Dec 2026: the radius of curvature is a third drawing AT THE SAME SCALE as the plan and the side views. Whichever layout
+    // gives the larger scale is used: the three side by side (a wide window), or the radius drawing under the plan (a narrow one, a phone)
+    const XW=Math.max(xw,txw), LL=Math.max(L,hreach,treach)+hl+6, c=radChain(); REXT=c?radExtent(c, +S.spec.curl_radius>0?+S.spec.curl_radius:c.runset):null;   // sized to the pose on screen: it is re-fitted when the dot is let go (the scale holds still during a drag, above)
+    const eW=c?REXT[1]-REXT[0]:0, eH=c?REXT[3]-REXT[2]:0, mL=W<520?22:46, mW=W<520?70:150;   // slimmer margins on a phone
+    const pxSide=Math.min((H-80)/LL, (W-mW-44)/(2*XW+ZX*zmax+30+eW)), pxStack=Math.min((H-80-58)/(LL+eH), (W-mW)/(2*XW+ZX*zmax+30));
+    RLAY=!c?'none':(pxSide>=pxStack?'side':'stack'); px=!c?Math.min((H-80)/LL, (W-mW)/(2*XW+ZX*zmax+30)):Math.max(pxSide,pxStack);
+    ox=mL+XW*px; oy=40+hl*px; oxE=ox+XW*px+30; RBOX=RLAY==='side'?[oxE+(zmax+2)*ZX*px+34, 78, W-12, H-24]:[14, oy+(LL-hl-6)*px+26, W-14, H-10]; }
   function drawFreeSpines(){ const zS=z=>oxE+z*ZX*px;
     if(S.pending){ for(const m of (S.pending.x<0.75?[1]:[1,-1])){ const sx=X(m*S.pending.x), sy=Y(S.pending.y); s.stroke(246,112,79); s.strokeWeight(1.5); s.noFill(); s.circle(sx,sy,11); s.fill(246,112,79); s.noStroke(); s.circle(sx,sy,4); } }   // the placed dot, waiting for its kind
     const L=freeList(); if(!L.length) return;
@@ -549,14 +555,15 @@ new p5(s=>{
       c.pcs.forEach((pc,i)=>{ for(const q of pc){ const w=rApp(T[i],q); y0=Math.min(y0,w[0]); y1=Math.max(y1,w[0]); z0=Math.min(z0,w[1]); z1=Math.max(z1,w[1]); } });
       y0=Math.min(y0,c.yA-r); y1=Math.max(y1,c.yA+r); z0=Math.min(z0,c.bed-2*r); }
     c.ext=[y0,y1,z0,z1]; RC=c; return c; }
+  function radExtent(c,r){ const T=radPose(c,radAngles(c,r)); let y0=c.yA-r, y1=c.yA+r, z0=c.bed-2*r, z1=c.bed;          // the room one pose and its circle take (model mm)
+    c.pcs.forEach((pc,i)=>{ for(const q of pc){ const w=rApp(T[i],q); y0=Math.min(y0,w[0]); y1=Math.max(y1,w[0]); z0=Math.min(z0,w[1]); z1=Math.max(z1,w[1]); } }); return [y0,y1,z0,z1]; }
   function radSigma(){ const D=S.BD; if(S.radSigma&&S.radSigma.bd===D) return [S.radSigma.v,false];   // print mm per model mm: from the build once there is one, else about the hand-size rule
     const hsz=S.HD&&S.HD.diagram.size, xw=Math.max(...D.rows.map(r=>r.row.width+r.row.tip), headScale()*(hsz?Math.max(hsz.halfwidth,1):1));
     return [Math.min(D.scale, (D.hand_mm||HAND_MM)/Math.max(D.length+(D.term_spine||0)+headLen(), 2*xw, 1)), true]; }
   window.studioRadiusDot=()=>{ const h=HP.find(h=>h.kind==='rad'); return h?[h.sx,h.sy]:null; };          // (for the browser tests: the radius dot on the canvas)
   function drawRadius(){ RG=null; const c=radChain(); if(!c) return; const D=S.BD;
-    const hz=(S.HD.diagram.profile&&S.HD.diagram.profile.length)?Math.max(...S.HD.diagram.profile.map(q=>q[1]))*headScale():0;
-    const bx0=oxE+(Math.max(...D.side.flatMap(pc=>pc.top.map(q=>q[1])), hz, 5)+2)*ZX*px+40, bx1=W-18, by0=78, by1=H-28; if(bx1-bx0<150||by1-by0<190) return;   // no room: the window is too narrow
-    const [y0,y1,z0,z1]=c.ext, pr=Math.min(px,(bx1-bx0)/(y1-y0),(by1-by0-40)/(z1-z0)), cxp=0.5*(bx0+bx1), top=by0+40+Math.max(0,0.5*((by1-by0-40)-(z1-z0)*pr));
+    if(!RBOX||RLAY==='none') return; const [bx0,by0,bx1,by1]=RBOX; if(bx1-bx0<60||by1-by0<80) return;                       // the box fit() set aside: beside the side views, or under the plan
+    const [y0,y1,z0,z1]=REXT||c.ext, pr=Math.min(px,(bx1-bx0)/(y1-y0),(by1-by0-34)/(z1-z0)), cxp=0.5*(bx0+bx1), top=by0+34+Math.max(0,0.5*((by1-by0-34)-(z1-z0)*pr));
     const sx=y=>cxp+(y-0.5*(y0+y1))*pr, sy=z=>top+(z1-z)*pr;
     const set=+S.spec.curl_radius>0, r=set?+S.spec.curl_radius:c.runset, ang=radAngles(c,r), T=radPose(c,ang), on=!!(S.drag&&S.drag.kind==='rad');
     const ccx=sx(c.yA), ccy=sy(c.bed-r);
@@ -711,7 +718,10 @@ new p5(s=>{
     drawProng('tail', X(0), Y((D.length||0)+(D.term_spine||0)), 1, (D.length||1)*px*0.28); }  // at the tail tip, fanning back (down)
   function rimNearest(mx,my,tol){ const R=(S.HD&&S.HD.diagram.rim)||[]; let best=null,bd=tol||8;     // the head's outline under the mouse (either side)
     for(let i=0;i<R.length;i++){ const r=R[i]; for(const side of [1,-1]){ const sx=headSX([side*r[0],r[1]]), sy=headSY(r); const d=Math.hypot(sx-mx,sy-my); if(d<bd){ bd=d; best={i,side,sx,sy,r}; } } } return best; }
-  function nearest(mx,my){ let best=null,bd=12; for(const h of HP){ const d=Math.hypot(h.sx-mx,h.sy-my); if(d<bd){ bd=d; best=h; } } return best; }
+  stage.addEventListener('touchstart',e=>{ TOUCH=true; const t=e.touches[0], b=stage.getBoundingClientRect(); if(t&&nearest(t.clientX-b.left,t.clientY-b.top)) e.preventDefault(); },{passive:false});   // 11 Dec 2026
+  stage.addEventListener('touchmove',e=>{ if(S.drag) e.preventDefault(); },{passive:false});
+  stage.addEventListener('mousemove',()=>{ TOUCH=false; });
+  function nearest(mx,my){ let best=null,bd=TOUCH?26:12; for(const h of HP){ const d=Math.hypot(h.sx-mx,h.sy-my); if(d<bd){ bd=d; best=h; } } return best; }
   s.mouseMoved=()=>{ const h=nearest(s.mouseX,s.mouseY); const hi=h&&h.kind==='row'?h.i:null; if(hi!==S.hover){ S.hover=hi; } stage.style.cursor=h?'grab':'default'; };
   s.mousePressed=()=>{ if(s.mouseX<0||s.mouseY<0||s.mouseX>W||s.mouseY>H) return; const h=nearest(s.mouseX,s.mouseY);
     if(addMode&&!(h&&(h.kind==='fs'||h.kind==='dm'||h.kind==='tx'||h.kind==='gv'))){ const mx=Math.abs((s.mouseX-ox)/px), my=(s.mouseY-oy)/px; if(s.mouseX>oxE-10) return;      // add mode: a click in plan grows a spine there
