@@ -519,6 +519,42 @@ def _angles(pivots, head_deg):
     import kinematics as KIN
     return KIN.angles(len(pivots), head_deg)
 
+# 11 Dec 2026: the isopod sheet's enrolment is drawn from the body's RADIUS OF CURVATURE, in place of a head angle and a bend
+# profile. The radius (mm) is that of the cylinder the rolled animal sits around: every piece's bed face lies on it, so a
+# joint turns by the half-angles the two pieces it joins subtend -- a longer piece takes more of the arc. Each joint then
+# takes the nearest stop there is a library joint for (Research project, claude/joint-library-2026-12-11.md). The build does
+# NOT yet cut those stops into the pieces: the sheet draws the radius ASKED for.
+CURL_LIBRARY = (9, 12, 15, 18, 21, 24, 27, 30, 33, 36)     # deg: the curl stops with a library joint
+CURL_PRINTED = (36,)                                        # of those, printed and tested (P); the others are tentative (T)
+RADIUS_UNSET_DEG = 270.0                                    # a body with no radius set is drawn rolled this far in all
+
+def _radius_exact(pivots, r_mm, bed_z=0.0):
+    """Per-joint angles (deg) that lay every piece's bed face on a cylinder of radius r_mm: joint j between pieces whose
+    pivot spacings are la (ahead) and lb (behind) turns atan((la/2)/d) + atan((lb/2)/d), d = r + the pivot's height over
+    the bed. The head has no pivot ahead of it and the tail none behind: each end joint counts its one spacing twice."""
+    n = len(pivots); out = []
+    for j, (yc, zc) in enumerate(pivots):
+        la = (pivots[j][0] - pivots[j - 1][0]) if j > 0 else ((pivots[1][0] - pivots[0][0]) if n > 1 else 10.0)
+        lb = (pivots[j + 1][0] - pivots[j][0]) if j < n - 1 else la
+        d = max(float(r_mm) + (zc - bed_z), 1e-6)
+        out.append(math.degrees(math.atan(0.5 * la / d) + math.atan(0.5 * lb / d)))
+    return out
+
+def _radius_angles(pivots, r_mm, bed_z=0.0, library=CURL_LIBRARY):
+    """Per-joint angles for a radius of curvature, each the nearest stop in the library."""
+    return [float(min(library, key=lambda s: abs(s - a))) for a in _radius_exact(pivots, r_mm, bed_z)]
+
+def _radius_for_total(pivots, total_deg, bed_z=0.0):
+    """The radius (mm) at which the joints' exact angles add up to total_deg (bisection; the sum falls as r grows)."""
+    lo, hi = 0.5, 5000.0
+    for _ in range(60):
+        mid = 0.5 * (lo + hi); (lo, hi) = (mid, hi) if sum(_radius_exact(pivots, mid, bed_z)) > total_deg else (lo, mid)
+    return 0.5 * (lo + hi)
+
+def _joint_label(deg):
+    """A library joint's name: its stop and P (printed, tested) or T (tentative)."""
+    return f"{int(round(deg))}{'P' if int(round(deg)) in CURL_PRINTED else 'T'}"
+
 def _curl_mats(pivots, angles):
     """Rest -> posed transform per piece: joint k curled by angles[k] about its pivot (y, z), the chain behind down.
     The isopod kinematics (isopod_model/body.pose), in the exported print-mm frame. angles: a list per joint, or one
@@ -606,7 +642,7 @@ def _box(ax, color="#555555"):
     ax.set_xticks([]); ax.set_yticks([]); ax.axis("on")
 
 def isopod_sheet(parts, P, info, path, title="ISOPOD TRILOBITE", cmap="none", light=False):
-    """parts: the pieces in their rest frame (print mm, head first). info: {names, pivots, curl_deg, params, schema,
+    """parts: the pieces in their rest frame (print mm, head first). info: {names, pivots, curl_radius_mm (the body's radius of curvature, or None), params, schema,
     build_seconds, volumes, meta (per-piece bodies/watertight), checks (the manifest's print block), head, body,
     swing (free swing per joint, deg)}. cmap: a relief colormap, or 'none' for the black & white blueprint (default).
     The sheet (12 Oct 2026): dorsal and ventral plans with the joints numbered, lateral section, the coil at its true
@@ -617,8 +653,15 @@ def isopod_sheet(parts, P, info, path, title="ISOPOD TRILOBITE", cmap="none", li
     n = len(parts)
     names = info.get("names") or [f"piece {i}" for i in range(n)]
     pivots = [tuple(map(float, pv)) for pv in (info.get("pivots") or [])]
-    curl = float(info.get("curl_deg", 30.0)); nj = len(pivots)            # curl = the HEAD joint's angle; the joints behind follow the profile
-    ang = _angles(pivots, curl); tot = float(sum(ang)); prof = (f"head {ang[0]:.0f}°, {ang[1]:.0f}→{ang[-1]:.0f}° behind" if nj > 1 else (f"{curl:.0f}°" if nj else "no joints"))
+    nj = len(pivots)
+    # 11 Dec 2026: rolled to the body's radius of curvature (info["curl_radius_mm"]; _radius_angles), not a head angle + profile
+    bed = float(min(p.bounds[0][2] for p in parts)) if parts else 0.0
+    r_set = float(info["curl_radius_mm"]) if info.get("curl_radius_mm") else None
+    r_mm = r_set if r_set else (_radius_for_total(pivots, RADIUS_UNSET_DEG, bed) if nj else 0.0)
+    ang = _radius_angles(pivots, r_mm, bed) if nj else []; tot = float(sum(ang)); labs = [_joint_label(a) for a in ang]
+    jtxt = "no joints" if not nj else (labs[0] if len(set(labs)) == 1 else f"{min(ang):.0f}–{max(ang):.0f}°")
+    prof = "no joints" if not nj else (f"{labs[0]} at every joint" if len(set(labs)) == 1 else f"joints {min(ang):.0f}–{max(ang):.0f}°")
+    rtxt = (f"radius asked {r_mm / 10:.1f} cm" if r_set else f"no radius set, drawn at {r_mm / 10:.1f} cm") if nj else "no joints"
     meta = info.get("meta") or [{} for _ in parts]
     checks = info.get("checks") or {}
     kit = float(info["kit"]) if info.get("kit") else None                    # 10 Nov 2026: the joint kit as printed, x the isopod's (None: an older build)
@@ -675,15 +718,17 @@ def isopod_sheet(parts, P, info, path, title="ISOPOD TRILOBITE", cmap="none", li
     if GYs is not None: _strong_outline(ax3, GYs, GZs, Ms, draw=True, lw=0.5)
     for polys in psec:
         for q in polys: ax3.plot(q[:, 0], q[:, 1], color=INK, lw=0.9)
-    try:                                                                     # grey: the same angles about Esteve's dorsal axis (the plate overlap)
-        import kinematics as _KIN
-        for polys in _posed_sections(secs, _KIN.dorsal_pivots(parts), ang):
-            for q in polys: ax3.plot(q[:, 0], q[:, 1], color=DIM, lw=0.45, alpha=0.6)
-    except Exception: pass
     (py0, pz0), (py1, pz1) = posed.bounds[0][1:], posed.bounds[1][1:]
     coil = max(py1 - py0, pz1 - pz0)
-    ax3.set_title(f"ENROLLED · {prof} · {tot:.0f}° over {nj} joints · Ø {coil:.0f} mm · grey: dorsal axis (Esteve)", fontsize=8, loc="left", **mono)
+    ax3.set_title(f"ENROLLED · {rtxt} · {prof} · {tot:.0f}° over {nj} joints · Ø {coil:.0f} mm", fontsize=8, loc="left", **mono)
     _dim(ax3, py0, pz0 - 6, py1, pz0 - 6, f"{py1 - py0:.1f}", off=0)
+    if nj >= 2 and r_mm > 0:                                                 # the circle itself: it touches the bed face of the piece behind the head at that piece's middle
+        cy, cz = _rot2(np.array([[0.5 * (pivots[0][0] + pivots[1][0]), bed - r_mm]]), pivots[0][0], pivots[0][1], ang[0])[0]
+        th = np.linspace(0.0, 2 * np.pi, 241); ax3.plot(cy + r_mm * np.cos(th), cz + r_mm * np.sin(th), color=INK, lw=0.6, ls=(0, (4, 3)))
+        ax3.plot([cy, cy + r_mm], [cz, cz], color=DIM, lw=0.5); ax3.plot([cy], [cz], "o", ms=2.4, mfc=BG, mec=INK, mew=0.6)
+        ax3.text(cy + 0.5 * r_mm, cz + 1.0, f"{r_mm / 10:.1f} cm", fontsize=6.5, ha="center", va="bottom", **mono)
+        py0, py1, pz1 = min(py0, cy - r_mm), max(py1, cy + r_mm), max(pz1, cz + r_mm)
+        if cz - r_mm < pz0 - 8: pz0 = cz - r_mm + 8                           # keep the whole circle in the panel
     ax3.set_xlim(py0 - 12, py1 + 12); ax3.set_ylim(pz0 - 16, pz1 + 8)
 
     # ---- DETAIL B · one joint sectioned at the midline, 2:1, the piece behind drawn at rest and curled
@@ -722,7 +767,7 @@ def isopod_sheet(parts, P, info, path, title="ISOPOD TRILOBITE", cmap="none", li
         extents.append((fz0, fz1, xoff + 0.5 * (fy1 - fy0), f)); xoff += (fy1 - fy0) + 16
     lo = min(e[0] for e in extents); hi = max(e[1] for e in extents)
     for _, _, xm, f in extents: axs.text(xm, lo - 7, f"{tot * f:.0f}°", fontsize=6.5, ha="center", va="top", **mono)
-    axs.set_title(f"ENROLMENT · 0 → {tot:.0f}° · lateral midline" + (f" · head {ang[0]:.0f}°, log decay behind" if nj > 1 else ""), fontsize=8, loc="left", **mono)
+    axs.set_title(f"ENROLMENT · 0 → {tot:.0f}° · lateral midline" + (f" · {rtxt} · each joint by the length of its two pieces" if nj > 1 else ""), fontsize=8, loc="left", **mono)
     axs.set_xlim(-6, xoff - 8); axs.set_ylim(lo - 14, hi + 6)
 
     # ---- SECTION A–A · lateral
@@ -803,7 +848,7 @@ def isopod_sheet(parts, P, info, path, title="ISOPOD TRILOBITE", cmap="none", li
     else: body_s = ["BODY     preset rows (segCount %d)" % int(gv("segCount", 0))]
     lines = [f"LENGTH {L:6.1f}  WIDTH {W:6.1f}  RELIEF {H:5.1f}",
              (f"JOINTS {nj} ball · {kit:.2f} × isopod · Ø {ISO_BALL_D * kit:.1f} · clear {ISO_CLEAR * kit:.2f}" if kit else f"PIECES {n:2d}  JOINTS {nj} ball"),
-             f"CURL   {prof} · {tot:.0f}°  BED {BED_MM} {'fits' if fits else 'too big'}", "",
+             f"RADIUS {r_mm / 10:.1f} cm{'' if r_set else ' (none set)'} · {jtxt} · {tot:.0f}°  BED {BED_MM} {'fits' if fits else 'too big'}", "",
              "PRINT CHECKS",
              f" valid     {'✓' if valid else ('✗' if valid is not None else '— (not checked)')}",
              f" contacts  {('none at rest' if not touching else ', '.join('%s–%s %.2f mm3' % (t['a'], t['b'], t['mm3']) for t in touching))[:44]}",

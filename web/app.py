@@ -500,8 +500,35 @@ def _body_spec(body):
         if body.endswith("-drawing"): _drawing_info(body[:-len("-drawing")])                 # 10 Nov 2026: as in _head_style
         d = _saved_bodies().get(body)
         if d is None: raise KeyError(f"no saved body '{body}'")
-        return d.get("spec") or {}
-    return dict(body)
+        return _no_radius(d.get("spec") or {})
+    return _no_radius(body)
+
+# 11 Dec 2026: a body may carry its RADIUS OF CURVATURE, spec["curl_radius"] (MODEL mm, as every length in a body spec): the
+# cylinder the rolled animal is asked to sit around. The studio's third drawing sets it, it is saved with the body, and the
+# sheet draws it (blueprint._radius_angles) at the build's own print scale (_radius_print). The pieces do not depend on it
+# yet, so it is kept OUT of the rows model and of the build's cache key (_body_spec strips it): two radii share one build.
+def _no_radius(spec):
+    d = dict(spec); d.pop("curl_radius", None); return d
+
+def _curl_radius(body):
+    """The radius of curvature (model mm) a body spec (or a saved body's name) carries, or None. Raises ValueError outside 0.5..1000."""
+    if isinstance(body, str): body = (_saved_bodies().get(body) or {}).get("spec") or {}
+    if not isinstance(body, dict) or body.get("curl_radius") in (None, "", 0, 0.0): return None
+    try: r = float(body["curl_radius"])
+    except (TypeError, ValueError): raise ValueError("curl_radius: a number of mm")
+    if not (0.5 <= r <= 1000.0): raise ValueError("curl_radius: 0.5 to 1000 (model mm)")
+    return round(r, 2)
+
+def _radius_print(P, spec, rad, print_pivots):
+    """A body's radius of curvature in PRINT mm: model mm x the built animal's scale, read off its joints (the built
+    pivots' span over the diagram's; the built chain has the head joint in front). None when there is no radius or no scale."""
+    if not rad: return None
+    try:
+        _isopod_body(); import rows as RW
+        pm = [float(q[0]) for q in RW.diagram(P, spec or {})["pivots"]]; pp = [float(q[0]) for q in print_pivots]
+        if len(pp) == len(pm) + 1 and len(pm) > 1 and pm[-1] > pm[0]: return float(rad) * (pp[-1] - pp[1]) / (pm[-1] - pm[0])
+    except (KeyError, ValueError, TypeError, IndexError): pass
+    return None
 
 def _iso_problems(P, head, spec):
     """Why this animal cannot be built: the rows' problems (the kit does not fit, the print too big) and the head's
@@ -585,13 +612,15 @@ def api_body_diagram():
         try: P = schema.coerce(q["P"], base=P)
         except (KeyError, ValueError, TypeError) as ex: return jsonify(error=f"P: {str(ex)[:160]}"), 400
     try:
-        spec = _body_spec(q.get("spec") if request.method == "POST" else q.get("body")) or {}
+        raw = q.get("spec") if request.method == "POST" else q.get("body")
+        spec = _body_spec(raw) or {}; rad = _curl_radius(raw)
         if request.method == "GET" and q.get("start") == "boring": spec = {"list": RW.boring(P)}    # the editor's plain starting animal
-        D = RW.diagram(P, spec)
+        D = RW.diagram(P, spec); D["hand_mm"] = float(_isopod_body().HAND_MM)    # 11 Dec 2026: the hand size, for the studio's estimate of the print scale
         h = _head_custom({"style": q.get("head") or "crescent"}); hd = _diagram_json(SH.diagram(h["outline"], h["face"]))
     except (KeyError, ValueError) as ex:
         return jsonify(error=str(ex)[:200]), 400
-    return jsonify(preset=preset, spec=spec, diagram=D, head=dict(style=h["style"], diagram=hd), id=_body_id(P, spec), drawing=_drawing_info(preset),
+    return jsonify(preset=preset, spec=(dict(spec, curl_radius=rad) if rad else spec),      # 11 Dec 2026: the radius goes back with the spec, so the page keeps it
+                   diagram=D, head=dict(style=h["style"], diagram=hd), id=_body_id(P, spec), drawing=_drawing_info(preset),
                    presets=sorted(_presets()), saved_bodies=[dict(name=n, preset=d.get("preset"), doc=d.get("doc", "")) for n, d in _saved_bodies().items()])
 
 @app.get("/api/bodies")
@@ -637,8 +666,11 @@ def _save_body(q):
     if name in _presets() or name == "preset": raise ValueError(f"'{name}' is a preset's name")
     preset = q.get("preset") or schema.DEFAULT_PRESET
     if preset not in _presets(): raise KeyError("no such preset")
-    try: spec = dict(q.get("spec") or {}); RW.plans(_studio_params(preset), spec, strict=False)   # work in progress may be saved; the build refuses it. 9 Nov 2026: validated against the preset AS THE STUDIO HAS IT (its drawing block's segCount etc.), as the body is built
+    try:
+        spec = dict(q.get("spec") or {}); rad = _curl_radius(spec); spec = _no_radius(spec)
+        RW.plans(_studio_params(preset), spec, strict=False)   # work in progress may be saved; the build refuses it. 9 Nov 2026: validated against the preset AS THE STUDIO HAS IT (its drawing block's segCount etc.), as the body is built
     except (KeyError, ValueError) as ex: raise ValueError(str(ex)[:200])
+    if rad: spec["curl_radius"] = rad                                                      # 11 Dec 2026: the radius of curvature is saved with the body
     head = str(q.get("head") or "crescent")                                                # the head it was drawn with (a style or a saved head)
     if head != "crescent" and _head_style(head) is None: raise KeyError(f"no such head '{head}'")
     rec = dict(name=name, preset=preset, head=head, spec=spec, doc=str(q.get("doc", ""))[:200], saved_at=time.strftime("%Y-%m-%dT%H:%M:%S"))
@@ -1167,8 +1199,9 @@ def api_sheet():
     lt = "_light" if light else ""
     if body.get("joint") == "isopod":                              # the isopod model has its own sheet (ball joints, crescent head, print-in-place)
         P, notes = schema.coerce_report(body.get("P", {}), base=schema.table_defaults())
-        try: head = _head_style(body.get("head")); bspec = _body_spec(body.get("body")); key = _iso_key(P, head, bspec)
+        try: head = _head_style(body.get("head")); bspec = _body_spec(body.get("body")); key = _iso_key(P, head, bspec); rad = _curl_radius(body.get("body"))
         except (KeyError, ValueError) as ex: return jsonify(error=f"body or head spec: {str(ex)[:200]}"), 400
+        rt = f"_r{int(round(rad * 100))}" if rad else ""            # 11 Dec 2026: one sheet per radius of curvature, all on the same build
         folder = os.path.join(CACHE, key); manifest = os.path.join(folder, "manifest.json")
         if not os.path.exists(manifest):
             tok = _SYNC_BUILD.set(True)
@@ -1176,14 +1209,14 @@ def api_sheet():
                 with app.test_request_context(json={"P": P, "joint": "isopod", "head": head, "body": bspec}): api_build()
             finally: _SYNC_BUILD.reset(tok)
         if not os.path.exists(manifest): return jsonify(error="the build failed; nothing to draw"), 500   # a refused build leaves no manifest
-        man = json.load(open(manifest)); png = os.path.join(folder, f"sheet_isopod_{cmap}{lt}_{SHEET_SIG}.png")   # cache per colormap (+ light) + blueprint-source hash
+        man = json.load(open(manifest)); png = os.path.join(folder, f"sheet_isopod_{cmap}{lt}{rt}_{SHEET_SIG}.png")   # cache per colormap (+ light) + blueprint-source hash
         if os.path.exists(png) and os.path.getsize(png) > 2048: return jsonify(url=f"/files/{key}/"+os.path.basename(png), measured=False)   # a truncated cache PNG (from an interrupted render) is re-drawn, not served broken
         with builder_lock(label="sheet " + key):
             parts = [p for p in man.get("parts", []) if "error" not in p]
             if not parts: return jsonify(error="isopod build failed — no parts to draw"), 500
             meshes = [trimesh.load(os.path.join(folder, f"{p['name']}.stl")) for p in parts]
             IB = _isopod_body(); kin = man.get("kinematics", {})
-            info = dict(names=[p["name"] for p in parts], pivots=kin.get("pivots", []), curl_deg=getattr(IB, "CURL", 30.0),
+            info = dict(names=[p["name"] for p in parts], pivots=kin.get("pivots", []), curl_radius_mm=_radius_print(P, bspec, rad, kin.get("pivots", [])),
                         params=key, schema=man.get("schema", ""), build_seconds=man.get("build_seconds"),
                         volumes=[p.get("volume") for p in parts], meta=[dict(bodies=p.get("bodies"), watertight=p.get("watertight")) for p in parts],
                         checks=man.get("print", {}), head=man.get("head"), body=man.get("body"),   # the editors' specs, as the manifest records them
