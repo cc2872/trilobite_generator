@@ -544,14 +544,18 @@ new p5(s=>{
   function radChain(){ if(RC&&RC.bd===S.BD&&RC.hd===S.HD) return RC;                       // the pieces (model mm, head first) and their joints; rebuilt when the drawing changes
     const D=S.BD, HS=S.HD.diagram, hsc=headScale(); if(!D.side||!D.side.length||!D.pivots||!D.pivots.length) return null;
     if(D.curl&&D.curl.library&&D.curl.library.length){ RLIB=D.curl.library.slice().sort((a,b)=>a-b); RLIBP=(D.curl.printed||[]).slice(); }   // one place says which joints exist and which are printed
+    const bed=Math.min(...D.side.flatMap(pc=>pc.bottom.map(q=>q[1])));
     const head=((HS.section&&HS.section.length)?HS.section:(HS.profile||[])).map(q=>[q[0]*hsc+HEADDY, q[1]*hsc]);
+    if(head.length>1){ const ya=head[0][0], yb=head[head.length-1][0]; head.push([yb,bed],[ya,bed]); }   // 11 Dec 2026: the head is a closed piece standing on the bed like the others (its profile alone read as a stray line)
     const pcs=[head].concat(D.side.map(pc=>pc.top.concat(pc.bottom.slice().reverse()).map(q=>[q[0],q[1]])));
     const pv=[[0.4, D.pivots[0][1]]].concat(D.pivots.map(q=>[q[0],q[1]]));                  // the head joint is not in the diagram: just behind the head, at the body joints' height
-    const bed=Math.min(...D.side.flatMap(pc=>pc.bottom.map(q=>q[1]))), A=Math.max(1,Math.min(pv.length-1,Math.round(pv.length/2)));
+    const A=Math.max(1,Math.min(pv.length-1,Math.round(pv.length/2)));
     const gaps=pv.slice(1).map((q,k)=>q[0]-pv[k][0]).sort((a,b)=>a-b), pitch=gaps[Math.floor(gaps.length/2)], zc=pv[A][1]-bed;
     const c={bd:S.BD, hd:S.HD, pcs, pv, bed, A, yA:0.5*(pv[A-1][0]+pv[A][0]), pitch, zc}; const rOf=t=>0.5*pitch/Math.tan(t*Math.PI/360)-zc;
     c.rmin=Math.max(0.5,0.9*rOf(RLIB[RLIB.length-1])); c.rmax=1.1*rOf(RLIB[0]);
     let lo=0.5, hi=5000; for(let i=0;i<50;i++){ const m=0.5*(lo+hi); if(radExact(c,m).reduce((a,b)=>a+b,0)>RUNSET) lo=m; else hi=m; } c.runset=0.5*(lo+hi);
+    lo=0.5; hi=5000; for(let i=0;i<50;i++){ const m=0.5*(lo+hi); if(Math.max(...radExact(c,m))>RLIB[RLIB.length-1]) lo=m; else hi=m; }   // 11 Dec 2026: ... but never tighter than the joints go (blueprint._radius_unset):
+    c.runset=Math.max(c.runset,0.5*(lo+hi));                                                                                              // an animal with few joints cannot reach RUNSET (the agnostid was drawn round a 1 mm circle)
     let y0=1e9,y1=-1e9,z0=1e9,z1=-1e9;                                                     // room for every pose the library gives, so the drawing holds still while the dot moves
     for(const t of RLIB){ const T=radPose(c,c.pv.map(()=>t)), r=Math.max(rOf(t),0.5);
       c.pcs.forEach((pc,i)=>{ for(const q of pc){ const w=rApp(T[i],q); y0=Math.min(y0,w[0]); y1=Math.max(y1,w[0]); z0=Math.min(z0,w[1]); z1=Math.max(z1,w[1]); } });
@@ -569,10 +573,17 @@ new p5(s=>{
     const sx=y=>cxp+(y-0.5*(y0+y1))*pr, sy=z=>top+(z1-z)*pr;
     const set=+S.spec.curl_radius>0, r=set?+S.spec.curl_radius:c.runset, ang=radAngles(c,r), T=radPose(c,ang), on=!!(S.drag&&S.drag.kind==='rad');
     const ccx=sx(c.yA), ccy=sy(c.bed-r);
-    s.drawingContext.setLineDash([5,4]); if(on) orange(1); else hair(210); s.circle(ccx,ccy,2*r*pr); s.drawingContext.setLineDash([]);
-    c.pcs.forEach((pc,i)=>{ hair(255,1.1); s.beginShape(); for(const q of pc){ const w=rApp(T[i],q); s.vertex(sx(w[0]),sy(w[1])); } if(i>0) s.endShape(s.CLOSE); else s.endShape(); });
+    const ctx=s.drawingContext; ctx.save(); ctx.beginPath(); ctx.rect(bx0,by0+30,bx1-bx0,by1-by0-30); ctx.clip();          // 11 Dec 2026: the animal lying flat, faint, behind (cut off at the
+    hair(46); s.line(bx0,sy(c.bed),bx1,sy(c.bed));                                                                          // drawing's edge) on its bed line: what is being rolled, and which way is up
+    c.pcs.forEach(pc=>{ s.beginShape(); for(const q of pc) s.vertex(sx(q[0]),sy(q[1])); s.endShape(s.CLOSE); }); ctx.restore();
+    const mids=[]; c.pcs.forEach((pc,i)=>{ s.stroke(INK,255); s.strokeWeight(1.1); s.fill(BG); const P_=[]; s.beginShape();   // every piece a closed solid: filled with the background, so a piece in front hides what is behind it
+      for(const q of pc){ const w=rApp(T[i],q), X_=sx(w[0]), Y_=sy(w[1]); s.vertex(X_,Y_); P_.push([X_,Y_]); } s.endShape(s.CLOSE);
+      let a_=0,mx=0,my=0; P_.forEach((p,k)=>{ const q=P_[(k+1)%P_.length], cr=p[0]*q[1]-q[0]*p[1]; a_+=cr; mx+=(p[0]+q[0])*cr; my+=(p[1]+q[1])*cr; });   // its middle by area (for the name)
+      mids.push(Math.abs(a_)>1e-6?[mx/(3*a_),my/(3*a_)]:P_[0]); });
+    if(mids.length>1){ s.noStroke(); s.fill(INK,150); s.textAlign(s.CENTER,s.CENTER); s.text('HEAD',mids[0][0],mids[0][1]); s.text('TAIL',mids[mids.length-1][0],mids[mids.length-1][1]); }
     hair(160); c.pv.forEach((q,k)=>{ const w=rApp(T[k+1],q); s.circle(sx(w[0]),sy(w[1]),3.4*pr); });
-    if(on) orange(1); else hair(150); s.line(ccx,sy(c.bed),ccx,ccy); s.line(ccx-4,sy(c.bed),ccx+4,sy(c.bed));
+    s.drawingContext.setLineDash([5,4]); if(on) orange(1); else hair(235); s.circle(ccx,ccy,2*r*pr); s.drawingContext.setLineDash([]);   // the circle and its radius LAST, over the pieces: always in sight
+    if(on) orange(1); else hair(235); s.line(ccx,sy(c.bed),ccx,ccy); s.line(ccx-4,sy(c.bed),ccx+4,sy(c.bed));
     const [sig,about]=radSigma(), same=ang.every(a=>a===ang[0]);
     s.noStroke(); if(on) s.fill(246,112,79); else s.fill(INK,220); s.textAlign(s.LEFT,s.CENTER);
     s.textAlign(s.LEFT,s.TOP); s.text((about?'≈ ':'')+(r*sig/10).toFixed(1)+' cm - '+(same?rLab(ang[0]):Math.min(...ang)+'-'+Math.max(...ang)+'°')+(set?'':' - not set'), bx0, by0+16);   // under the title, clear of the pieces

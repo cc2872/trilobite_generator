@@ -66,3 +66,14 @@ def test_the_sheet_mark():
     try:
         BP.CURL_PRINTED = (36, 18); assert BP._stops_mark(cut, [BP._joint_label(18)] * 5, True)[0] == "P"   # once 18 is printed and tested
     finally: BP.CURL_PRINTED = old
+
+
+
+def test_no_radius_set_is_never_drawn_tighter_than_the_joints_go():
+    """11 Dec 2026: a short animal cannot reach 270 degrees in all (the agnostid: three joints, drawn round a 1 mm circle).
+    Unset, it is drawn on the circle where its joints reach the library's largest stop; a long animal is as before."""
+    short = [(0.0, 4.0), (18.0, 4.0), (36.0, 4.0)]; r = BP._radius_unset(short)
+    assert r > 15.0 and max(BP._radius_exact(short, r)) == pytest.approx(max(BP.CURL_LIBRARY), abs=1e-3)
+    assert BP._radius_angles(short, r) == [36.0] * 3
+    long_ = [(10.0 * k, 4.0) for k in range(15)]
+    assert BP._radius_unset(long_) == pytest.approx(BP._radius_for_total(long_, BP.RADIUS_UNSET_DEG))

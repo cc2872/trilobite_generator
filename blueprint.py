@@ -551,6 +551,15 @@ def _radius_for_total(pivots, total_deg, bed_z=0.0):
         mid = 0.5 * (lo + hi); (lo, hi) = (mid, hi) if sum(_radius_exact(pivots, mid, bed_z)) > total_deg else (lo, mid)
     return 0.5 * (lo + hi)
 
+def _radius_unset(pivots, bed_z=0.0, library=CURL_LIBRARY):
+    """The radius (mm) a body with NO radius set is drawn at: rolled RADIUS_UNSET_DEG in all, but never tighter than its
+    joints go -- not inside the circle on which the joint asked for most turns the library's largest stop. (11 Dec 2026:
+    an animal with few joints cannot reach 270 degrees; the agnostid, three joints, was drawn round a 1 mm circle.)"""
+    r = _radius_for_total(pivots, RADIUS_UNSET_DEG, bed_z); top = float(max(library)); lo, hi = 0.5, 5000.0
+    for _ in range(60):
+        mid = 0.5 * (lo + hi); (lo, hi) = (mid, hi) if max(_radius_exact(pivots, mid, bed_z)) > top else (lo, mid)
+    return max(r, 0.5 * (lo + hi))
+
 def _stops_mark(stops, labs, radius_set):
     """(mark, text) for a sheet. stops: the build's per-joint report ({"cut": bool, ...}) or None; labs: the library
     joint each joint takes at the sheet's radius; radius_set: the body carries a radius."""
@@ -667,7 +676,7 @@ def isopod_sheet(parts, P, info, path, title="ISOPOD TRILOBITE", cmap="none", li
     # 11 Dec 2026: rolled to the body's radius of curvature (info["curl_radius_mm"]; _radius_angles), not a head angle + profile
     bed = float(min(p.bounds[0][2] for p in parts)) if parts else 0.0
     r_set = float(info["curl_radius_mm"]) if info.get("curl_radius_mm") else None
-    r_mm = r_set if r_set else (_radius_for_total(pivots, RADIUS_UNSET_DEG, bed) if nj else 0.0)
+    r_mm = r_set if r_set else (_radius_unset(pivots, bed) if nj else 0.0)
     ang = _radius_angles(pivots, r_mm, bed) if nj else []; tot = float(sum(ang)); labs = [_joint_label(a) for a in ang]
     jtxt = "no joints" if not nj else (labs[0] if len(set(labs)) == 1 else f"{min(ang):.0f}–{max(ang):.0f}°")
     prof = "no joints" if not nj else (f"{labs[0]} at every joint" if len(set(labs)) == 1 else f"joints {min(ang):.0f}–{max(ang):.0f}°")
