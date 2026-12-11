@@ -551,6 +551,16 @@ def _radius_for_total(pivots, total_deg, bed_z=0.0):
         mid = 0.5 * (lo + hi); (lo, hi) = (mid, hi) if sum(_radius_exact(pivots, mid, bed_z)) > total_deg else (lo, mid)
     return 0.5 * (lo + hi)
 
+def _stops_mark(stops, labs, radius_set):
+    """(mark, text) for a sheet. stops: the build's per-joint report ({"cut": bool, ...}) or None; labs: the library
+    joint each joint takes at the sheet's radius; radius_set: the body carries a radius."""
+    built = _joint_label(max(CURL_LIBRARY))
+    if not radius_set: return "P", f"as built, {built} at every joint"
+    cut = [bool(s.get("cut")) for s in (stops or [])]
+    if not any(cut): return "T", "stops NOT cut in this build"
+    used = sorted({labs[j] for j, c in enumerate(cut) if c and j < len(labs)}, key=lambda s: int(s[:-1]))
+    return ("P" if all(u.endswith("P") for u in used) else "T"), f"{'/'.join(used)} cut at {sum(cut)} of {len(labs)} joints"
+
 def _joint_label(deg):
     """A library joint's name: its stop and P (printed, tested) or T (tentative)."""
     return f"{int(round(deg))}{'P' if int(round(deg)) in CURL_PRINTED else 'T'}"
@@ -642,7 +652,7 @@ def _box(ax, color="#555555"):
     ax.set_xticks([]); ax.set_yticks([]); ax.axis("on")
 
 def isopod_sheet(parts, P, info, path, title="ISOPOD TRILOBITE", cmap="none", light=False):
-    """parts: the pieces in their rest frame (print mm, head first). info: {names, pivots, curl_radius_mm (the body's radius of curvature, or None), params, schema,
+    """parts: the pieces in their rest frame (print mm, head first). info: {names, pivots, curl_radius_mm (the body's radius of curvature, or None), curl_stops (what the build cut, per joint), params, schema,
     build_seconds, volumes, meta (per-piece bodies/watertight), checks (the manifest's print block), head, body,
     swing (free swing per joint, deg)}. cmap: a relief colormap, or 'none' for the black & white blueprint (default).
     The sheet (12 Oct 2026): dorsal and ventral plans with the joints numbered, lateral section, the coil at its true
@@ -662,6 +672,12 @@ def isopod_sheet(parts, P, info, path, title="ISOPOD TRILOBITE", cmap="none", li
     jtxt = "no joints" if not nj else (labs[0] if len(set(labs)) == 1 else f"{min(ang):.0f}–{max(ang):.0f}°")
     prof = "no joints" if not nj else (f"{labs[0]} at every joint" if len(set(labs)) == 1 else f"joints {min(ang):.0f}–{max(ang):.0f}°")
     rtxt = (f"radius asked {r_mm / 10:.1f} cm" if r_set else f"no radius set, drawn at {r_mm / 10:.1f} cm") if nj else "no joints"
+    # 11 Dec 2026 (patch 4): the build cuts the stops (isopod_model/stops.py) and says so per joint, info["curl_stops"]. The
+    # sheet carries a MARK: P when every joint is one that has been printed and tested (the kit as built, or a library joint
+    # in CURL_PRINTED), T (tentative) when any stop that was cut, or only asked for, has not.
+    mark, stxt = _stops_mark(info.get("curl_stops") if r_set else None, labs, bool(r_set))
+    if r_set and "cut at" in stxt: rtxt = f"radius {r_mm / 10:.1f} cm"; prof = stxt
+    if nj and not r_set: prof = f"joints as built ({_joint_label(max(CURL_LIBRARY))})"; jtxt = "drawn"   # no radius: no library joint is named, the pose is only a drawing
     meta = info.get("meta") or [{} for _ in parts]
     checks = info.get("checks") or {}
     kit = float(info["kit"]) if info.get("kit") else None                    # 10 Nov 2026: the joint kit as printed, x the isopod's (None: an older build)
@@ -848,7 +864,9 @@ def isopod_sheet(parts, P, info, path, title="ISOPOD TRILOBITE", cmap="none", li
     else: body_s = ["BODY     preset rows (segCount %d)" % int(gv("segCount", 0))]
     lines = [f"LENGTH {L:6.1f}  WIDTH {W:6.1f}  RELIEF {H:5.1f}",
              (f"JOINTS {nj} ball · {kit:.2f} × isopod · Ø {ISO_BALL_D * kit:.1f} · clear {ISO_CLEAR * kit:.2f}" if kit else f"PIECES {n:2d}  JOINTS {nj} ball"),
-             f"RADIUS {r_mm / 10:.1f} cm{'' if r_set else ' (none set)'} · {jtxt} · {tot:.0f}°  BED {BED_MM} {'fits' if fits else 'too big'}", "",
+             (f"RADIUS {r_mm / 10:.1f} cm · {jtxt} · {tot:.0f}°" if r_set else f"RADIUS none set (drawn at {r_mm / 10:.1f} cm)") + f"  BED {BED_MM} {'fits' if fits else 'too big'}",
+             f"STOPS  {stxt}"[:58],
+             f"JOINTS {mark} · {'printed and tested' if mark == 'P' else 'tentative: not print-tested'}", "",
              "PRINT CHECKS",
              f" valid     {'✓' if valid else ('✗' if valid is not None else '— (not checked)')}",
              f" contacts  {('none at rest' if not touching else ', '.join('%s–%s %.2f mm3' % (t['a'], t['b'], t['mm3']) for t in touching))[:44]}",
@@ -860,13 +878,14 @@ def isopod_sheet(parts, P, info, path, title="ISOPOD TRILOBITE", cmap="none", li
              _clip(f"HEAD     {head_s}", 50), *body_s, "",
              f"SCHEMA {info.get('schema', '—')} · REV A · BUILD {info.get('build_seconds', '—')} s"]
     ax4.set_title("    " + title, fontsize=8, loc="left", **mono)
+    ax4.text(0.97, 1.012, mark, fontsize=17, fontweight="bold", va="bottom", ha="right", transform=ax4.transAxes, **mono)   # the sheet's mark, over the title block's corner
     ax4.text(0.03, 0.97, "\n".join(lines), fontsize=5.9, va="top", ha="left", linespacing=1.42, transform=ax4.transAxes, **mono)
     _box(ax4, INK)
 
     # ---- TITLE STRIP
     st = fig.add_axes([0.03, 0.012, 0.95, 0.042]); st.set_facecolor(BG); _box(st, INK)
     st.text(0.008, 0.5, f"{title} · {info.get('params', '—')}", fontsize=8, va="center", **mono)
-    st.text(0.50, 0.5, "SHEET 1/1 · mm · 3rd-angle · A3", fontsize=7.5, va="center", ha="center", **mono)
+    st.text(0.50, 0.5, f"SHEET 1/1 · mm · 3rd-angle · A3 · JOINTS {mark}", fontsize=7.5, va="center", ha="center", **mono)
     st.text(0.992, 0.5, f"REV A · {info.get('date', '')} · Claire Choi · Cornell".replace("·  ·", "·"), fontsize=8, va="center", ha="right", **mono)
     spec = _json.dumps({"hash": info.get("params", ""), "schema": info.get("schema", ""), "model": "isopod", "params": P}, sort_keys=True, default=str)
     tmp = path + ".part.png"; fig.savefig(tmp, dpi=110, facecolor=BG, metadata={"trilobite": spec}); plt.close(fig)   # keep a .png extension so savefig/imread/imsave infer the format

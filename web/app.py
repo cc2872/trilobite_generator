@@ -45,6 +45,7 @@ BUILD_SIG = _build_sig("assemble.py", "joints/pin.py", "joints/flexi.py", "joint
 ISOPOD_SIG = _build_sig("isopod_model/body.py", "isopod_model/clearance.py", "isopod_model/rows.py", "isopod_model/crescent_head.py", "anatomy/head_crescent.py", "joints/ball.py", "mesh.py", "fields.py")
 SHAPED_SIG = _build_sig("isopod_model/body.py", "isopod_model/clearance.py", "isopod_model/rows.py", "isopod_model/shaped_head.py", "isopod_model/head_styles.py", "anatomy/head_crescent.py", "joints/ball.py", "mesh.py", "fields.py")
 SHEET_SIG = _build_sig("blueprint.py")   # 10 Dec 2026: in the sheet PNG name, so a blueprint change regenerates sheets even when the build cache is persisted across deploys
+STOPS_SIG = _build_sig("isopod_model/stops.py")   # 11 Dec 2026: the curl stops are cut by their own module, so only builds WITH a radius of curvature key on it
 def _isopod_body():
     """Import isopod_model/body.py (its intra-package `import crescent_head` needs isopod_model on sys.path)."""
     d = os.path.join(ROOT, "isopod_model")
@@ -111,14 +112,25 @@ def _head_custom(spec):
     return dict(style=spec.get("style") or "crescent", base=style, outline=outline, face=face_edits, id=hashlib.sha1(blob).hexdigest()[:10],
                 saved=(dict(name=saved["name"], style=saved.get("style") or "crescent", outline=saved.get("outline") or {}, face=saved.get("face") or {}) if saved else None))
 
-def _iso_key(P, head=None, body=None):
+def _iso_key(P, head=None, body=None, rad=None):
     """Cache key of an isopod-model build. A head style has its own key and its own builder-source hash, so the
     crescent's cached builds are untouched by anything in the shaped-head code. A custom head (dict) keys on the hash
     of its resolved outline + face."""
     h = _head_style(head); spec = _body_spec(body)
     b = "" if spec is None else f"-b-{_body_id(P, spec)}"          # a rows-model body: its own id in the key
-    if isinstance(h, dict): return schema.param_hash(P) + f"-h-custom-{h['id']}{b}-" + SHAPED_SIG
-    return schema.param_hash(P) + ("-i" + ISOPOD_SIG if h is None else f"-h-{h}-" + SHAPED_SIG) + b
+    # 11 Dec 2026: a radius of curvature cuts curl stops into the pieces (isopod_model/stops.py), so it has its own build: the
+    # same key + the radius, the stops' source and the joints there are. No radius = the key (and the cached build) as before.
+    r = "" if not rad else f"-r{int(round(float(rad) * 100))}-{STOPS_SIG[:6]}{_library_sig()}"
+    if isinstance(h, dict): return schema.param_hash(P) + f"-h-custom-{h['id']}{b}-" + SHAPED_SIG + r
+    return schema.param_hash(P) + ("-i" + ISOPOD_SIG if h is None else f"-h-{h}-" + SHAPED_SIG) + b + r
+
+def blueprint_lib():
+    import blueprint
+    return blueprint.CURL_LIBRARY, blueprint.CURL_PRINTED
+
+def _library_sig():
+    import hashlib, blueprint
+    return hashlib.sha1(repr(tuple(blueprint.CURL_LIBRARY)).encode()).hexdigest()[:4]
 
 def _build_isopod(P, folder, head=None, body_spec=None, preview=False, print_prep=False):
     """Build the isopod model at print mm: isopod body + ball joints + either the crescent on the isopod head piece
@@ -126,7 +138,10 @@ def _build_isopod(P, folder, head=None, body_spec=None, preview=False, print_pre
     build options; P is used as given (the page applies a style's parameter values to P when it is picked, so the
     sliders show them and stay editable). Returns (parts, man-fields)."""
     IBODY = _isopod_body(); h = _head_style(head)
-    rows = _body_spec(body_spec)
+    rows = _body_spec(body_spec); rad = None if preview else _curl_radius(body_spec)   # 11 Dec 2026: the radius of curvature, if the body carries one
+    if rad and not print_prep:
+        got = _stops_on_cached(P, folder, head, rows, rad)        # the same animal without a radius is already built: only the stops are cut
+        if got: return got
     if h is None: parts, plans, PV, K = IBODY.build(P, "isopod", rows=rows, preview=preview)
     elif isinstance(h, dict):                                   # the head editor's head: its own outline + face
         parts, plans, PV, K = IBODY.build(P, "shaped", face=h["face"], outline=h["outline"], rows=rows, preview=preview)
@@ -138,6 +153,8 @@ def _build_isopod(P, folder, head=None, body_spec=None, preview=False, print_pre
     ri = getattr(IBODY, "ROWS_INFO", {}) or {}
     names = ["head"] + [f"seg{i}" for i in range(len(pieces) - 2)] + ["tail"]
     pivots = [[float(y / s), float(z / s)] for (y, z) in PV]    # per-joint pivot (y, z) in print mm, for the viewer's pose
+    stops = None
+    if rad: pieces, stops = _cut_stops(P, rows, rad, pieces, pivots, float(K.get("kit", 1.0)))   # 11 Dec 2026: the curl stops the radius asks for
     opened = None
     if not preview and print_prep:                             # 8 Dec 2026: the clearance cut (open_tight) is slow (minutes), so it is deferred to the STL
         try:                                                    # download (api_stl runs it on the cached pieces); the interactive build skips it
@@ -161,6 +178,7 @@ def _build_isopod(P, folder, head=None, body_spec=None, preview=False, print_pre
     kin = dict(names=names, pivots=pivots, kit=round(kit, 4),   # pivots present => the viewer poses about per-joint pivots (ball joints)
                profile=[round(a / KIN.HEAD_DEG, 4) for a in KIN.profile(len(pivots))],   # each joint's share of the head angle (Esteve profile)
                profile_source=KIN.SOURCE)
+    if stops: kin.update(stops)
     try:                                                        # 26 Oct 2026: where the builder put the eye (print mm), for the sheet's lens drawing
         Sh = plans[0][2]; Eh = Sh.get("eye") if isinstance(Sh, dict) else None
         if Eh and not Eh.get("blind") and float(P.get("eyeSolid", 0)) > 0.5 and float(P.get("eyeSize", 0)) > 0.01:
@@ -530,6 +548,48 @@ def _radius_print(P, spec, rad, print_pivots):
     except (KeyError, ValueError, TypeError, IndexError): pass
     return None
 
+def _cut_stops(P, rows, rad, pieces, pivots, kit):
+    """Cut the curl stops a radius of curvature asks for into built pieces (print mm). Each joint's stop is the library
+    joint nearest what the radius needs there (blueprint._radius_angles); a joint that asks for the kit's own 36 degrees
+    is left as built. Returns (pieces, {"curl_radius_mm", "stops": [per joint: asked, label, pad_mm3, measured | left]})."""
+    import blueprint as BP
+    _isopod_body(); import stops as ST
+    r_mm = _radius_print(P, rows, rad, pivots)
+    if not r_mm: return pieces, dict(curl_radius_mm=None, stops=[])
+    bed = float(min(m.bounds[0][2] for m in pieces))
+    ang = BP._radius_angles(pivots, r_mm, bed)
+    pieces, rep = ST.apply(pieces, pivots, [a if a < max(BP.CURL_LIBRARY) else None for a in ang], kit, own_stop=float(max(BP.CURL_LIBRARY)))
+    for row, a in zip(rep, ang): row["asked"] = float(a); row["cut"] = "pad_mm3" in row
+    return pieces, dict(curl_radius_mm=round(float(r_mm), 2), stops=rep)
+
+def _stops_on_cached(P, folder, head, rows, rad):
+    """A build WITH a radius of curvature, made from the cached build of the same animal without one: its pieces are read
+    back, the stops are cut, and the pieces, manifest fields and checks are written for the new key. None when that build
+    is not in the cache (the caller then builds in full)."""
+    import trimesh, shutil
+    bfolder = os.path.join(CACHE, _iso_key(P, head, rows)); bman = os.path.join(bfolder, "manifest.json")
+    if os.path.abspath(bfolder) == os.path.abspath(folder) or not os.path.exists(bman): return None
+    try:
+        man = json.load(open(bman)); parts = [p for p in man.get("parts", []) if "error" not in p]; kin = dict(man.get("kinematics") or {})
+        if not parts or not kin.get("pivots") or man.get("joint") != "isopod": return None
+        names = [p["name"] for p in parts]; pieces = [trimesh.load(os.path.join(bfolder, nm + ".glb"), force="mesh") for nm in names]
+    except (OSError, ValueError, KeyError): return None
+    new, stops = _cut_stops(P, rows, rad, pieces, kin["pivots"], float(kin.get("kit", 1.0)))
+    out = []
+    for name, m0, m, p0 in zip(names, pieces, new, parts):
+        rec = dict(name=name, url=f"/files/{os.path.basename(folder)}/{name}.glb", stl=f"/files/{os.path.basename(folder)}/{name}.stl")
+        if m is m0:                                                         # a piece the stops did not touch is the cached build's own file, and keeps its checks
+            for ext in (".glb", ".stl"): shutil.copyfile(os.path.join(bfolder, name + ext), os.path.join(folder, name + ext))
+            rec.update(bodies=p0.get("bodies"), watertight=p0.get("watertight"), volume=p0.get("volume"))
+        else:
+            m.export(os.path.join(folder, f"{name}.glb")); m.export(os.path.join(folder, f"{name}.stl"))
+            rec.update(bodies=len(__import__("mesh").bodies(m)), watertight=bool(m.is_watertight), volume=round(float(m.volume), 1))
+        out.append(rec)
+    kin.update(stops); kin["stops_from"] = "cached build"                 # the worker tells the build animation to replay (nothing was drawn live)
+    checks = dict(man.get("print") or {}); checks.pop("min_gap_mm", None); checks.pop("catch", None)     # the clearance cut of THESE pieces runs at download, as for any build
+    checks["print_valid"] = bool(checks.get("print_valid")) and all(p["watertight"] and p["bodies"] == 1 for p in out)
+    return out, kin, checks
+
 def _iso_problems(P, head, spec):
     """Why this animal cannot be built: the rows' problems (the kit does not fit, the print too big) and the head's
     (its spines would make the print longer than the bed). Checked before a build is started (11 Oct 2026)."""
@@ -615,7 +675,7 @@ def api_body_diagram():
         raw = q.get("spec") if request.method == "POST" else q.get("body")
         spec = _body_spec(raw) or {}; rad = _curl_radius(raw)
         if request.method == "GET" and q.get("start") == "boring": spec = {"list": RW.boring(P)}    # the editor's plain starting animal
-        D = RW.diagram(P, spec); D["hand_mm"] = float(_isopod_body().HAND_MM)    # 11 Dec 2026: the hand size, for the studio's estimate of the print scale
+        D = RW.diagram(P, spec); D["hand_mm"] = float(_isopod_body().HAND_MM); D["curl"] = dict(library=list(blueprint_lib()[0]), printed=list(blueprint_lib()[1]))    # 11 Dec 2026: the hand size, for the studio's estimate of the print scale
         h = _head_custom({"style": q.get("head") or "crescent"}); hd = _diagram_json(SH.diagram(h["outline"], h["face"]))
     except (KeyError, ValueError) as ex:
         return jsonify(error=str(ex)[:200]), 400
@@ -1102,7 +1162,7 @@ def api_build():
         try: bspec = _body_spec(body.get("body"))           # a rows-model body (the body editor): a spec or a saved name
         except KeyError as ex: return jsonify(error=str(ex)), 404
         preview = bool(body.get("preview"))                 # 25 Oct 2026: the pieces as drawn, no joint clearances -- the viewer's first look, in seconds
-        try: key = _iso_key(P, head, bspec) + ("-preview" if preview else ""); problems = _iso_problems(P, head, bspec)   # the isopod model has its own builder-source hash;
+        try: rad = None if preview else _curl_radius(body.get("body")); key = _iso_key(P, head, bspec, rad) + ("-preview" if preview else ""); problems = _iso_problems(P, head, bspec)   # the isopod model has its own builder-source hash;
         except (KeyError, ValueError) as ex: return jsonify(error=f"body or head spec: {str(ex)[:200]}"), 400   # resolving validates (bounds, keys)
         if problems: return jsonify(error="cannot build: " + "; ".join(problems)[:400]), 400
         folder = os.path.join(CACHE, key); manifest = os.path.join(folder, "manifest.json")
@@ -1117,7 +1177,7 @@ def api_build():
             if os.path.exists(manifest):                            # built while we waited: the page replays it from the manifest
                 if live: GROW.start(live, key); GROW.event(live, "cached")
                 PROGRESS.update(done=n_parts); return 200, open(manifest, encoding="utf-8").read()
-            return run_isopod_build(key, folder, dict(P=P, head=head, body=bspec, preview=preview, live=live), live, notes)
+            return run_isopod_build(key, folder, dict(P=P, head=head, body=(dict(bspec or {}, curl_radius=rad) if rad else bspec), preview=preview, live=live), live, notes)   # 11 Dec 2026: the radius rides with the body to the worker
         if _SYNC_BUILD.get():                                     # called from inside the server (the sheet): wait for it here
             st, txt = work(); return app.response_class(txt, status=st, mimetype="application/json")
         return _keepalive(work)                                    # 10 Nov 2026: the answer starts at once and the build finishes behind it
@@ -1199,14 +1259,14 @@ def api_sheet():
     lt = "_light" if light else ""
     if body.get("joint") == "isopod":                              # the isopod model has its own sheet (ball joints, crescent head, print-in-place)
         P, notes = schema.coerce_report(body.get("P", {}), base=schema.table_defaults())
-        try: head = _head_style(body.get("head")); bspec = _body_spec(body.get("body")); key = _iso_key(P, head, bspec); rad = _curl_radius(body.get("body"))
+        try: head = _head_style(body.get("head")); bspec = _body_spec(body.get("body")); rad = _curl_radius(body.get("body")); key = _iso_key(P, head, bspec, rad)
         except (KeyError, ValueError) as ex: return jsonify(error=f"body or head spec: {str(ex)[:200]}"), 400
         rt = f"_r{int(round(rad * 100))}" if rad else ""            # 11 Dec 2026: one sheet per radius of curvature, all on the same build
         folder = os.path.join(CACHE, key); manifest = os.path.join(folder, "manifest.json")
         if not os.path.exists(manifest):
             tok = _SYNC_BUILD.set(True)
             try:
-                with app.test_request_context(json={"P": P, "joint": "isopod", "head": head, "body": bspec}): api_build()
+                with app.test_request_context(json={"P": P, "joint": "isopod", "head": head, "body": (dict(bspec or {}, curl_radius=rad) if rad else bspec)}): api_build()
             finally: _SYNC_BUILD.reset(tok)
         if not os.path.exists(manifest): return jsonify(error="the build failed; nothing to draw"), 500   # a refused build leaves no manifest
         man = json.load(open(manifest)); png = os.path.join(folder, f"sheet_isopod_{cmap}{lt}{rt}_{SHEET_SIG}.png")   # cache per colormap (+ light) + blueprint-source hash
@@ -1216,7 +1276,7 @@ def api_sheet():
             if not parts: return jsonify(error="isopod build failed — no parts to draw"), 500
             meshes = [trimesh.load(os.path.join(folder, f"{p['name']}.stl")) for p in parts]
             IB = _isopod_body(); kin = man.get("kinematics", {})
-            info = dict(names=[p["name"] for p in parts], pivots=kin.get("pivots", []), curl_radius_mm=_radius_print(P, bspec, rad, kin.get("pivots", [])),
+            info = dict(names=[p["name"] for p in parts], pivots=kin.get("pivots", []), curl_radius_mm=_radius_print(P, bspec, rad, kin.get("pivots", [])), curl_stops=kin.get("stops"),
                         params=key, schema=man.get("schema", ""), build_seconds=man.get("build_seconds"),
                         volumes=[p.get("volume") for p in parts], meta=[dict(bodies=p.get("bodies"), watertight=p.get("watertight")) for p in parts],
                         checks=man.get("print", {}), head=man.get("head"), body=man.get("body"),   # the editors' specs, as the manifest records them

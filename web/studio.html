@@ -410,9 +410,10 @@ $('build').onclick=async()=>{ const b=$('build'); b.disabled=true; const t0=Date
       try{ S._sheetReq={P, joint:'isopod', cmap:'none', head:headArg(), body:S.spec}; const sj=await drawSheet(); if(sj&&sj.url) $('sheetimg').src=sj.url+(sj.url.indexOf('?')>=0?'&':'?')+'t='+Date.now(); }catch(_){}
     } }
   catch(e){ clearInterval(tick); status('build failed - '+e,true); $('stage').classList.remove('grow-building'); setView(curView()); } b.disabled=false; };
-// 11 Dec 2026: the radius of curvature changed (studio's third drawing). The pieces do not depend on it, so the build and its
-// STL stay; the body is now edited, and the blueprint of the animal on screen is drawn again with the new radius.
-function radiusChanged(){ S.edited=true; postState(); if(S.built&&S._sheetReq) drawSheet().then(sj=>{ if(sj&&sj.url) $('sheetimg').src=sj.url+(sj.url.indexOf('?')>=0?'&':'?')+'t='+Date.now(); }); }
+// 11 Dec 2026: the radius of curvature changed (studio's third drawing). The build cuts each joint's stop from it
+// (isopod_model/stops.py), so the pieces on hand are no longer this animal's: rebuild, as after any edit. An animal already
+// built without a radius is not built again for it: only its stops are cut (seconds).
+function radiusChanged(){ S.edited=true; invalidateBuild(); postState(); }
 function radSigmaFromBuild(m){ try{ const pp=m.kinematics.pivots.map(q=>q[0]), pm=S.BD.pivots.map(q=>q[0]);   // print mm per model mm, off the joints as built
   if(pp.length===pm.length+1&&pm.length>1){ const v=(pp[pp.length-1]-pp[1])/(pm[pm.length-1]-pm[0]); if(v>0&&isFinite(v)) S.radSigma={bd:S.BD, v}; } }catch(_){} }
 function showSheet(url){ $('sheetwait').style.display='none'; $('sheetimg').src=url+(url.indexOf('?')>=0?'&':'?')+'t='+Date.now(); setView('blue'); $('sheetwrap').style.display='flex'; }   // Build shows the blueprint over the drawing; "← editor" returns to editing
@@ -530,7 +531,7 @@ new p5(s=>{
   // sets S.spec.curl_radius (model mm, as every number in the body spec; saved with the body, drawn on the sheet). Each joint
   // turns by what the lengths of its two pieces need on that circle, then takes the nearest stop there is a library joint
   // for -- the same rule as blueprint._radius_angles. Double-click the dot: no radius set (drawn at RUNSET degrees in all).
-  const RLIB=[9,12,15,18,21,24,27,30,33,36], RLIBP=[36], RUNSET=270, HAND_MM=240; let RG=null, RC=null;
+  let RLIB=[9,12,15,18,21,24,27,30,33,36], RLIBP=[36]; const RUNSET=270, HAND_MM=240; let RG=null, RC=null;   // RLIB/RLIBP: the diagram's own (blueprint.CURL_LIBRARY / CURL_PRINTED) when it sends them
   const rMul=(P,Q)=>[P[0]*Q[0]-P[1]*Q[1], P[1]*Q[0]+P[0]*Q[1], P[0]*Q[2]-P[1]*Q[3]+P[2], P[1]*Q[2]+P[0]*Q[3]+P[3]];   // 2D rigid moves [cos, sin, ty, tz] on (y, z)
   const rInv=P=>[P[0],-P[1],-(P[0]*P[2]+P[1]*P[3]), P[1]*P[2]-P[0]*P[3]];
   const rRot=(deg,y,z)=>{ const a=-deg*Math.PI/180, c=Math.cos(a), n=Math.sin(a); return [c,n,y-c*y+n*z,z-n*y-c*z]; };   // the piece behind curls down, as body.pose
@@ -542,6 +543,7 @@ new p5(s=>{
   function radPose(c,ang){ const T=[[1,0,0,0]]; for(let k=0;k<c.pv.length;k++) T.push(rMul(T[k], rRot(ang[k], c.pv[k][0], c.pv[k][1]))); const B=rInv(T[c.A]); return T.map(t=>rMul(B,t)); }
   function radChain(){ if(RC&&RC.bd===S.BD&&RC.hd===S.HD) return RC;                       // the pieces (model mm, head first) and their joints; rebuilt when the drawing changes
     const D=S.BD, HS=S.HD.diagram, hsc=headScale(); if(!D.side||!D.side.length||!D.pivots||!D.pivots.length) return null;
+    if(D.curl&&D.curl.library&&D.curl.library.length){ RLIB=D.curl.library.slice().sort((a,b)=>a-b); RLIBP=(D.curl.printed||[]).slice(); }   // one place says which joints exist and which are printed
     const head=((HS.section&&HS.section.length)?HS.section:(HS.profile||[])).map(q=>[q[0]*hsc+HEADDY, q[1]*hsc]);
     const pcs=[head].concat(D.side.map(pc=>pc.top.concat(pc.bottom.slice().reverse()).map(q=>[q[0],q[1]])));
     const pv=[[0.4, D.pivots[0][1]]].concat(D.pivots.map(q=>[q[0],q[1]]));                  // the head joint is not in the diagram: just behind the head, at the body joints' height

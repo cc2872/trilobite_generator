@@ -51,7 +51,8 @@ def main(jobfile):
                fill_mm=0, head=head or "crescent", body=bspec)
     _atomic_json(os.path.join(folder, "params.json"), P)
     _atomic_json(os.path.join(folder, "manifest.json"), man)       # save-on-finish: the manifest appears only now, atomically
-    emit("done", parts=out, kinematics=kin, build_seconds=man["build_seconds"])
+    if kin.get("stops_from") == "cached build": emit("cached")       # 11 Dec 2026: only the curl stops were cut, on pieces built before: nothing was drawn live, so the page replays the finished animal
+    else: emit("done", parts=out, kinematics=kin, build_seconds=man["build_seconds"])
     sys.exit(0)
 
 

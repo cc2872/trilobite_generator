@@ -45,3 +45,24 @@ def test_the_sheet_gets_the_radius_in_print_mm():
     built = [[0.4, 4.0]] + [[y * s, 4.0] for y in pm]                             # a build at 1.25 print mm per model mm, the head joint in front
     assert app._radius_print(P, {}, 20.0, built) == pytest.approx(25.0)
     assert app._radius_print(P, {}, None, built) is None and app._radius_print(P, {}, 20.0, built[:3]) is None
+
+
+def test_a_radius_has_its_own_build_and_no_radius_keeps_its_key():
+    import app
+    P = app._studio_params("ptychopariida"); spec = {"model": "thorax"}
+    base = app._iso_key(P, None, spec)
+    assert app._iso_key(P, None, spec, None) == base and app._iso_key(P, None, spec, 0) == base       # no radius: the build cached before stays this animal's
+    k1, k2 = app._iso_key(P, None, spec, 21.87), app._iso_key(P, None, spec, 30.0)
+    assert k1.startswith(base + "-r2187-") and k2.startswith(base + "-r3000-") and k1 != k2
+
+
+def test_the_sheet_mark():
+    labs = ["18T"] * 5
+    assert BP._stops_mark(None, labs, False) == ("P", "as built, 36P at every joint")                 # no radius: the kit as printed
+    assert BP._stops_mark(None, labs, True)[0] == "T" and BP._stops_mark([{"cut": False}] * 5, labs, True)[0] == "T"   # asked, not cut
+    cut = [{"cut": False}] + [{"cut": True}] * 4
+    assert BP._stops_mark(cut, labs, True) == ("T", "18T cut at 4 of 5 joints")
+    old = BP.CURL_PRINTED
+    try:
+        BP.CURL_PRINTED = (36, 18); assert BP._stops_mark(cut, [BP._joint_label(18)] * 5, True)[0] == "P"   # once 18 is printed and tested
+    finally: BP.CURL_PRINTED = old
