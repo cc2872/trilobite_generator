@@ -42,7 +42,7 @@ const pal=()=>light()?{bg:0xffffff,ink:0x111111,con:0x555555,fill:0xeeeeee}:{bg:
 // ---------- scene: a still plan view from straight above, head at the top
 const view=$('stage'), scene=new THREE.Scene(), cam=new THREE.PerspectiveCamera(26,1,1,8000);
 const ren=new THREE.WebGLRenderer({antialias:true}); ren.setPixelRatio(Math.min(devicePixelRatio,2)); view.appendChild(ren.domElement);
-const ctl=new OrbitControls(cam,ren.domElement); ctl.enableDamping=true; ctl.dampingFactor=0.08;
+const ctl=new OrbitControls(cam,ren.domElement); ctl.enableDamping=true; ctl.dampingFactor=0.08; ctl.enabled=false;   // off until the first framing, so an early press can't strand the camera at the origin
 scene.add(new THREE.HemisphereLight(0xffffff,0x333333,1.0)); const key=new THREE.DirectionalLight(0xffffff,1.1); key.position.set(-80,220,120); scene.add(key);
 const root=new THREE.Group(); root.rotation.x=-Math.PI/2; scene.add(root);         // the pieces are z-up, print mm, the head toward -y
 const body=new THREE.Group(); body.scale.setScalar(0.62); root.add(body);          // the larva starts small and grows
@@ -50,10 +50,11 @@ const loader=new STLLoader();
 const loadGeo=url=>new Promise((res,rej)=>loader.load(url,res,undefined,rej));
 function resize(){ ren.setSize(view.clientWidth,view.clientHeight); cam.aspect=view.clientWidth/view.clientHeight; cam.updateProjectionMatrix(); }
 addEventListener('resize',resize); resize();
-let userMoved=false; ctl.addEventListener('start',()=>{ userMoved=true; });
+let userMoved=false, framed=false; ctl.addEventListener('start',()=>{ if(framed) userMoved=true; });   // ignore presses before the first framing
 function compose(y0,y1,halfW){ if(userMoved) return; const cy=0.5*(y0+y1), span=(y1-y0)*1.16, w=halfW*2*1.25;   // world z = -model y
   const t=Math.tan(THREE.MathUtils.degToRad(cam.fov/2)); const d=Math.max(span/(2*t), w/(2*t*cam.aspect))+30;
-  ctl.target.set(0,0,-cy); cam.position.set(0,d,-cy-d*0.02); cam.near=d/50; cam.far=d*10; cam.updateProjectionMatrix(); }
+  ctl.target.set(0,0,-cy); cam.position.set(0,d,-cy-d*0.02); cam.near=d/50; cam.far=d*10; cam.updateProjectionMatrix();
+  framed=true; ctl.enabled=true; }                                                   // framed at least once -> the user may now orbit
 
 // ---------- line work: each polyline a THREE.Line drawn on top (the blueprint ink), its draw range advanced by the pen
 const penGeo=new THREE.BufferGeometry().setAttribute('position',new THREE.Float32BufferAttribute([0,0,0],3));

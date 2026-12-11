@@ -930,8 +930,9 @@ function toEdit(){ mode='edit'; $('sheet').style.display='none'; $('stage3d').st
   if(f.getAttribute('src')!==want) f.setAttribute('src',want);                 // (re)load the working studio editor, carrying the current animal
   $('stageEdit').style.display='block'; status('editing head + body',false); }
 $('editor').onclick=()=>{ if(mode==='edit') toSheet(); else toEdit(); };
-$('view3d').onclick=async()=>{ if(mode==='sheet') await to3D(true);
-  else await toSheet(); };
+$('view3d').onclick=async()=>{
+  if(_u.get('only3d') && mode==='3d'){ try{ parent.postMessage({type:'show-blueprint'}, '*'); }catch(_){} return; }   // embed: the studio shows its already-built blueprint (no re-derived key, no rebuild/524)
+  if(mode==='sheet') await to3D(true); else await toSheet(); };
 function rollLabel(v){ const mx=+$('roll').max||1; const tot=(kin&&kin.profile)?kin.profile.reduce((s,x)=>s+x,0)*(+v):null; return Math.round(100*v/mx)+'% - '+(+v).toFixed(1)+'° at the head'+(tot!=null?' - '+tot.toFixed(0)+'° total':' / joint'); }
 $('roll').oninput=e=>{ $('rollval').textContent=rollLabel(+e.target.value); pose(+e.target.value); };
 // ---- measure

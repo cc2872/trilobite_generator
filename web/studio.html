@@ -247,7 +247,7 @@ async function sendHead(){ S.edited=true; invalidateBuild(); postState(); render
   inflightH=fetch('/api/head_diagram',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({style:S.head, outline:S.headOutline, face:S.headFace})})
     .then(r=>r.json()).then(d=>{ if(d.error){ status(d.error,true); return; } S.HD=d; kv(); renderContext(false); })
     .catch(e=>status(String(e),true)).finally(()=>{ inflightH=null; if(S.pendingH){ S.pendingH=false; sendHead(); } }); }
-function kv(){ const D=S.BD; if(!D) return; $('kv').innerHTML=`<b>${S.savedBody?S.savedBody:(S.start==='plain'?'plain trilobite':S.preset)}</b> - head <b>${S.savedHead||S.head}</b><br>rows <b>${D.rows.length}</b> - pieces <b>${D.pieces.length}</b><br>print <b>${D.print_size_mm.length} × ${D.print_size_mm.width} mm</b> - scale <b>${D.scale.toFixed(2)}</b>`+((D.problems||[]).length?`<br><span style="color:var(--accent)">cannot build: ${D.problems.join(' - ')}</span>`:'')+(((S.HD&&S.HD.diagram.notes)||[]).length?`<br><span style="color:var(--accent)">head: ${S.HD.diagram.notes.join(' - ')}</span>`:''); $('build').disabled=!!(D.problems||[]).length; }
+function kv(){ const D=S.BD; if(!D) return; $('kv').innerHTML=`<b>${S.savedBody?S.savedBody:(S.start==='plain'?'plain trilobite':S.preset)}</b> - head <b>${S.savedHead||S.head}</b><br>rows <b>${D.rows.length}</b> - body pieces <b>${D.pieces.length}</b><br>print <b>${D.print_size_mm.length} × ${D.print_size_mm.width} mm</b> - scale <b>${D.scale.toFixed(2)}</b>`+((D.problems||[]).length?`<br><span style="color:var(--accent)">cannot build: ${D.problems.join(' - ')}</span>`:'')+(((S.HD&&S.HD.diagram.notes)||[]).length?`<br><span style="color:var(--accent)">head: ${S.HD.diagram.notes.join(' - ')}</span>`:''); $('build').disabled=!!(D.problems||[]).length; }
 
 // ---------- panel ----------
 function fillPickers(){ const ps=$('preset'); ps.innerHTML=`<option value="plain">plain trilobite</option><optgroup label="presets">${S.presets.map(n=>`<option value="${n}">${n}</option>`).join('')}</optgroup>`+(S.savedBodies.length?`<optgroup label="saved bodies">${S.savedBodies.map(b=>`<option value="saved:${b.name}">${b.name} - ${b.preset}</option>`).join('')}</optgroup>`:''); ps.value=S.start==='drawing'?S.preset:(S.savedBody?'saved:'+S.savedBody:(S.start==='plain'?'plain':S.preset));
@@ -390,6 +390,7 @@ function openGrow(token){ const gf=$('growframe'); gf.dataset.builtkey='';
 function revealBuilt(){ if(S.growReady) return; S.growReady=true; $('stage').classList.remove('grow-building');
   setView(curView()); }
 addEventListener('message',ev=>{ const d=ev.data||{}; const gf=$('growframe');
+  if(d.type==='show-blueprint' && ev.source===$('view3dframe').contentWindow){ setView('blue'); return; }   // the 3D embed's "View sheet" -> show our already-built blueprint, no rebuild/524
   if(ev.source!==gf.contentWindow) return;
   if(d.type==='grow-done') revealBuilt();
   if(d.type==='grow-hello' && gf._manifest) sendManifest(); });   // grow loaded after the build answered (a cached build answers at once)

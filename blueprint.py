@@ -788,9 +788,10 @@ def isopod_sheet(parts, P, info, path, title="ISOPOD TRILOBITE", cmap="none", li
     head = info.get("head"); body = info.get("body")
     if isinstance(head, dict): head_s = f"{head.get('style', 'custom')} (editor {head.get('id', '')})" + (f" · {len(head.get('outline') or {})} outline keys" if head.get("outline") else "")
     else: head_s = str(head or "crescent")
-    if isinstance(body, dict) and body.get("rows"):
-        edited = isinstance(body["rows"], dict)                      # 8 Nov 2026: {"<i>": {edits}} (per-row edits) as well as [full rows]
-        rows_ = list(body["rows"].values()) if edited else list(body["rows"])
+    _rows = (body.get("rows") if body.get("rows") is not None else body.get("list")) if isinstance(body, dict) else None   # the body editor sends "list"; the drawing/agent sends "rows"
+    if _rows is not None:
+        edited = isinstance(_rows, dict)                             # 8 Nov 2026: {"<i>": {edits}} (per-row edits) as well as [full rows]
+        rows_ = list(_rows.values()) if edited else list(_rows)
         rw = [float(r.get("width", 0)) for r in rows_ if isinstance(r, dict) and r.get("width") is not None]
         body_s = [f"BODY     {body.get('model', 'thorax')} · {len(rows_)} rows{' edited' if edited else ''}" + (f" · width {min(rw):.0f}–{max(rw):.0f} mm" if rw else "")]
         if rw: body_s.append(f"         {_spark(rw)}")
