@@ -15,8 +15,8 @@ from anatomy.common import pitch, ring_top
 NAME = "pin"; MEASURED = True; BASE = "shell"
 WEDGE_REACH = 0.15        # seg-seg joints: bevel reach past the hinge line, fraction of the pitch (trilobite.py, 8 Sep)
 WEDGE_REACH_WIDE = 0.5    # head-seg0 and last-seg-tail joints (full-width plates, no tips to sever)
-TIP_KEEP_MM = 3.0         # the bevel band stops this far short of a segment's pleural tip (11 Sep: harpetida seg7)
-WIDE_OVERSPAN_MM = 4.0    # last-seg rear band overspans the local plate by this much so no tip is stranded outboard
+TIP_KEEP_MM = 6.0         # the bevel band stops this far short of a segment's pleural tip (11 Sep: harpetida seg7; 11 Dec: 3 mm stranded swept tips, phacopida seg4-9)
+WIDE_OVERSPAN_MM = 8.0    # last-seg rear band overspans the local plate by this much so no tip is stranded outboard (11 Dec: 4 mm stranded long tips, lichida seg9, odontopleurida seg8)
 
 # ---------------------------------------------------------------- where the hinge is (trilobite.py, unchanged)
 def hinge_z(P): return ring_top(P) - P["barrelR"] - P["wall"] - P["clearance"] - 0.4 - 0.7 * furrow_amp(P)
