@@ -21,6 +21,7 @@
   #app{display:grid;grid-template-columns:340px 1fr;height:100vh}
   body.only3d #app{display:grid;grid-template-columns:1fr;height:100vh;min-height:0} body.only3d .panel{display:none}   /* 3D-only viewer mode (the studio's View 3D embeds this) */
   body.only3d .stage{height:100vh;min-height:0;border-bottom:none} body.only3d{overflow:hidden}   /* 26 Oct 2026: never fall into the narrow-width mobile stacked/scrolling layout inside the embed iframe -- it left the viewer in the top half with a scrollbar, a frame within a frame */
+  body.nosheet #view3d{display:none!important}   /* 11 Dec 2026: in the studio's embed the 3D viewer's own "View sheet" button duplicated the studio's BLUEPRINT tab (Prism's embed keeps it: it has no such tab) */
   body.only3d .status{display:none} body.only3d .look{display:none!important}   /* the studio wraps this in its own toolbar; hide the generator's title + Blueprint/Relief toggle so there aren't two (20 Oct 2026) */
   .panel{border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
   .controls{overflow-y:auto;padding:18px 20px;flex:1}
@@ -948,7 +949,7 @@ await HEADS_READY.catch(()=>{});
 if(bodyName&&!_u.get('head')){ try{ const b=(await (await fetch('/api/bodies')).json()).find(x=>x.name===bodyName); if(b&&b.head&&HEADS.some(h=>h.name===b.head)){ headStyle=b.head; $('headstyle').value=headStyle; } }catch(_){} }   // a saved body brings its head
 await applyMacro();
 render(); placeView3D(); classify(); pushHist();
-if(_u.get('only3d')){ document.body.classList.add('only3d');   // only3d: a panel-less 3D viewer (studio's View 3D embeds this)
+if(_u.get('only3d')){ document.body.classList.add('only3d'); if(_u.get('nosheet')) document.body.classList.add('nosheet');   // only3d: a panel-less 3D viewer (studio's View 3D embeds this)
   (async()=>{ await to3D(false);                                              // set up the 3D view without building
     const bk=_u.get('sig');                                                   // studio passes the exact build key -- load THAT cached build by key, so we reuse the one the grow build already made instead of rebuilding under a reconstructed (mismatched) key
     if(bk){ try{ const r=await fetch('/files/'+encodeURIComponent(bk)+'/manifest.json');

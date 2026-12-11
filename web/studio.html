@@ -432,7 +432,7 @@ function setView(v){   // 'blue' (blueprint), '3d' (the morphed grow, else the g
   f.style.display=(v==='3d'&&!building&&!grow3d)?'block':'none';
   pf.style.display=(v==='prism'&&!building)?'block':'none';
   if(v==='3d'&&!building&&!grow3d){ _draft();                                          // no grow for this build yet: the generator's proven 3D (honours the edit draft)
-    const want='/generator?preset='+encodeURIComponent(S.preset)+(S.head&&S.head!=='crescent'?'&head='+encodeURIComponent(S.head):'')+'&bodydraft=1&only3d=1'+(S.built?'&sig='+encodeURIComponent(S.built):'');
+    const want='/generator?preset='+encodeURIComponent(S.preset)+(S.head&&S.head!=='crescent'?'&head='+encodeURIComponent(S.head):'')+'&bodydraft=1&only3d=1&nosheet=1'+(S.built?'&sig='+encodeURIComponent(S.built):'');
     if(f.getAttribute('src')!==want) f.setAttribute('src',want); }
   if(v==='prism'&&!building){ _draft();
     const fp=JSON.stringify([S.preset,S.head,S.headOutline,S.headFace,S.spec,S.P]);   // reload the prism only when the animal actually changed (it reads the draft to mark 'you')
