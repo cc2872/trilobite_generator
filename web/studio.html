@@ -405,10 +405,16 @@ $('build').onclick=async()=>{ const b=$('build'); b.disabled=true; const t0=Date
     if(!r.ok||!m.parts||!m.parts.length){ status('build failed - '+((m.build_notes||[]).map(n=>n[2]).join('; ')||m.error||r.status),true); $('stage').classList.remove('grow-building'); setView(curView()); }
     else{ const bad=m.parts.filter(p=>!p.watertight||p.bodies!==1).length; status(`built ${m.parts.length} pieces in ${m.build_seconds} s${bad?` - ${bad} not watertight`:''}`,!!bad);
       S.built=m.key;                                                                     // this STL + the 3D embed now belong to this exact animal; an edit drops them (invalidateBuild)
+      radSigmaFromBuild(m);                                                              // 11 Dec 2026: the radius of curvature's cm are exact once the animal is built
       $('links').innerHTML=`<a href="/api/stl/${m.key}" onclick="trilobiteDownloadSTL('${m.key}', status); return false;">download STL (all pieces, print mm)</a> - <a href="/api/coupon/${m.key}" title="the head joint and the first body joint as built, cut to a strip: print it first to see that the joints move">test coupon</a>`;
       try{ S._sheetReq={P, joint:'isopod', cmap:'none', head:headArg(), body:S.spec}; const sj=await drawSheet(); if(sj&&sj.url) $('sheetimg').src=sj.url+(sj.url.indexOf('?')>=0?'&':'?')+'t='+Date.now(); }catch(_){}
     } }
   catch(e){ clearInterval(tick); status('build failed - '+e,true); $('stage').classList.remove('grow-building'); setView(curView()); } b.disabled=false; };
+// 11 Dec 2026: the radius of curvature changed (studio's third drawing). The pieces do not depend on it, so the build and its
+// STL stay; the body is now edited, and the blueprint of the animal on screen is drawn again with the new radius.
+function radiusChanged(){ S.edited=true; postState(); if(S.built&&S._sheetReq) drawSheet().then(sj=>{ if(sj&&sj.url) $('sheetimg').src=sj.url+(sj.url.indexOf('?')>=0?'&':'?')+'t='+Date.now(); }); }
+function radSigmaFromBuild(m){ try{ const pp=m.kinematics.pivots.map(q=>q[0]), pm=S.BD.pivots.map(q=>q[0]);   // print mm per model mm, off the joints as built
+  if(pp.length===pm.length+1&&pm.length>1){ const v=(pp[pp.length-1]-pp[1])/(pm[pm.length-1]-pm[0]); if(v>0&&isFinite(v)) S.radSigma={bd:S.BD, v}; } }catch(_){} }
 function showSheet(url){ $('sheetwait').style.display='none'; $('sheetimg').src=url+(url.indexOf('?')>=0?'&':'?')+'t='+Date.now(); setView('blue'); $('sheetwrap').style.display='flex'; }   // Build shows the blueprint over the drawing; "← editor" returns to editing
 // the blueprint sheet for the current build, dark-on-paper or white-on-black per the switch (24 Nov 2026)
 async function drawSheet(){ if(!S._sheetReq) return null; try{ const body=Object.assign({}, S._sheetReq, {light:!!(window.TriloTheme&&window.TriloTheme.isLight())});
@@ -513,6 +519,57 @@ new p5(s=>{
   const HEADDY=-0.5;
   const headSX=v=>X(v[0]*headScale()), headSY=v=>Y(v[1]*headScale()+HEADDY);   // a head-diagram point [across,foreaft] -> screen
   window.studioHeadPoint=v=>[headSX(v),headSY(v)];                                    // (for the browser tests: a head point on the canvas)
+  // ---- 11 Dec 2026: RADIUS OF CURVATURE, the third drawing (right of the side views). The rows' side view and the head's
+  // section are rolled about the joints around a circle; the circle's centre is a dot like every other handle, and dragging it
+  // sets S.spec.curl_radius (model mm, as every number in the body spec; saved with the body, drawn on the sheet). Each joint
+  // turns by what the lengths of its two pieces need on that circle, then takes the nearest stop there is a library joint
+  // for -- the same rule as blueprint._radius_angles. Double-click the dot: no radius set (drawn at RUNSET degrees in all).
+  const RLIB=[9,12,15,18,21,24,27,30,33,36], RLIBP=[36], RUNSET=270, HAND_MM=240; let RG=null, RC=null;
+  const rMul=(P,Q)=>[P[0]*Q[0]-P[1]*Q[1], P[1]*Q[0]+P[0]*Q[1], P[0]*Q[2]-P[1]*Q[3]+P[2], P[1]*Q[2]+P[0]*Q[3]+P[3]];   // 2D rigid moves [cos, sin, ty, tz] on (y, z)
+  const rInv=P=>[P[0],-P[1],-(P[0]*P[2]+P[1]*P[3]), P[1]*P[2]-P[0]*P[3]];
+  const rRot=(deg,y,z)=>{ const a=-deg*Math.PI/180, c=Math.cos(a), n=Math.sin(a); return [c,n,y-c*y+n*z,z-n*y-c*z]; };   // the piece behind curls down, as body.pose
+  const rApp=(P,q)=>[P[0]*q[0]-P[1]*q[1]+P[2], P[1]*q[0]+P[0]*q[1]+P[3]];
+  const rLab=a=>Math.round(a)+(RLIBP.includes(Math.round(a))?'P':'T');
+  function radExact(c,r){ const pv=c.pv, n=pv.length; return pv.map((q,j)=>{ const la=j>0?q[0]-pv[j-1][0]:(n>1?pv[1][0]-pv[0][0]:10), lb=j<n-1?pv[j+1][0]-q[0]:la, d=Math.max(r+(q[1]-c.bed),1e-6);
+    return (Math.atan(0.5*la/d)+Math.atan(0.5*lb/d))*180/Math.PI; }); }
+  const radAngles=(c,r)=>radExact(c,r).map(a=>RLIB.reduce((b,x)=>Math.abs(x-a)<Math.abs(b-a)?x:b));
+  function radPose(c,ang){ const T=[[1,0,0,0]]; for(let k=0;k<c.pv.length;k++) T.push(rMul(T[k], rRot(ang[k], c.pv[k][0], c.pv[k][1]))); const B=rInv(T[c.A]); return T.map(t=>rMul(B,t)); }
+  function radChain(){ if(RC&&RC.bd===S.BD&&RC.hd===S.HD) return RC;                       // the pieces (model mm, head first) and their joints; rebuilt when the drawing changes
+    const D=S.BD, HS=S.HD.diagram, hsc=headScale(); if(!D.side||!D.side.length||!D.pivots||!D.pivots.length) return null;
+    const head=((HS.section&&HS.section.length)?HS.section:(HS.profile||[])).map(q=>[q[0]*hsc+HEADDY, q[1]*hsc]);
+    const pcs=[head].concat(D.side.map(pc=>pc.top.concat(pc.bottom.slice().reverse()).map(q=>[q[0],q[1]])));
+    const pv=[[0.4, D.pivots[0][1]]].concat(D.pivots.map(q=>[q[0],q[1]]));                  // the head joint is not in the diagram: just behind the head, at the body joints' height
+    const bed=Math.min(...D.side.flatMap(pc=>pc.bottom.map(q=>q[1]))), A=Math.max(1,Math.min(pv.length-1,Math.round(pv.length/2)));
+    const gaps=pv.slice(1).map((q,k)=>q[0]-pv[k][0]).sort((a,b)=>a-b), pitch=gaps[Math.floor(gaps.length/2)], zc=pv[A][1]-bed;
+    const c={bd:S.BD, hd:S.HD, pcs, pv, bed, A, yA:0.5*(pv[A-1][0]+pv[A][0]), pitch, zc}; const rOf=t=>0.5*pitch/Math.tan(t*Math.PI/360)-zc;
+    c.rmin=Math.max(0.5,0.9*rOf(RLIB[RLIB.length-1])); c.rmax=1.1*rOf(RLIB[0]);
+    let lo=0.5, hi=5000; for(let i=0;i<50;i++){ const m=0.5*(lo+hi); if(radExact(c,m).reduce((a,b)=>a+b,0)>RUNSET) lo=m; else hi=m; } c.runset=0.5*(lo+hi);
+    let y0=1e9,y1=-1e9,z0=1e9,z1=-1e9;                                                     // room for every pose the library gives, so the drawing holds still while the dot moves
+    for(const t of RLIB){ const T=radPose(c,c.pv.map(()=>t)), r=Math.max(rOf(t),0.5);
+      c.pcs.forEach((pc,i)=>{ for(const q of pc){ const w=rApp(T[i],q); y0=Math.min(y0,w[0]); y1=Math.max(y1,w[0]); z0=Math.min(z0,w[1]); z1=Math.max(z1,w[1]); } });
+      y0=Math.min(y0,c.yA-r); y1=Math.max(y1,c.yA+r); z0=Math.min(z0,c.bed-2*r); }
+    c.ext=[y0,y1,z0,z1]; RC=c; return c; }
+  function radSigma(){ const D=S.BD; if(S.radSigma&&S.radSigma.bd===D) return [S.radSigma.v,false];   // print mm per model mm: from the build once there is one, else about the hand-size rule
+    const hsz=S.HD&&S.HD.diagram.size, xw=Math.max(...D.rows.map(r=>r.row.width+r.row.tip), headScale()*(hsz?Math.max(hsz.halfwidth,1):1));
+    return [Math.min(D.scale, (D.hand_mm||HAND_MM)/Math.max(D.length+(D.term_spine||0)+headLen(), 2*xw, 1)), true]; }
+  window.studioRadiusDot=()=>{ const h=HP.find(h=>h.kind==='rad'); return h?[h.sx,h.sy]:null; };          // (for the browser tests: the radius dot on the canvas)
+  function drawRadius(){ RG=null; const c=radChain(); if(!c) return; const D=S.BD;
+    const hz=(S.HD.diagram.profile&&S.HD.diagram.profile.length)?Math.max(...S.HD.diagram.profile.map(q=>q[1]))*headScale():0;
+    const bx0=oxE+(Math.max(...D.side.flatMap(pc=>pc.top.map(q=>q[1])), hz, 5)+2)*ZX*px+40, bx1=W-18, by0=78, by1=H-28; if(bx1-bx0<150||by1-by0<190) return;   // no room: the window is too narrow
+    const [y0,y1,z0,z1]=c.ext, pr=Math.min(px,(bx1-bx0)/(y1-y0),(by1-by0-40)/(z1-z0)), cxp=0.5*(bx0+bx1), top=by0+40+Math.max(0,0.5*((by1-by0-40)-(z1-z0)*pr));
+    const sx=y=>cxp+(y-0.5*(y0+y1))*pr, sy=z=>top+(z1-z)*pr;
+    const set=+S.spec.curl_radius>0, r=set?+S.spec.curl_radius:c.runset, ang=radAngles(c,r), T=radPose(c,ang), on=!!(S.drag&&S.drag.kind==='rad');
+    const ccx=sx(c.yA), ccy=sy(c.bed-r);
+    s.drawingContext.setLineDash([5,4]); if(on) orange(1); else hair(210); s.circle(ccx,ccy,2*r*pr); s.drawingContext.setLineDash([]);
+    c.pcs.forEach((pc,i)=>{ hair(255,1.1); s.beginShape(); for(const q of pc){ const w=rApp(T[i],q); s.vertex(sx(w[0]),sy(w[1])); } if(i>0) s.endShape(s.CLOSE); else s.endShape(); });
+    hair(160); c.pv.forEach((q,k)=>{ const w=rApp(T[k+1],q); s.circle(sx(w[0]),sy(w[1]),3.4*pr); });
+    if(on) orange(1); else hair(150); s.line(ccx,sy(c.bed),ccx,ccy); s.line(ccx-4,sy(c.bed),ccx+4,sy(c.bed));
+    const [sig,about]=radSigma(), same=ang.every(a=>a===ang[0]);
+    s.noStroke(); if(on) s.fill(246,112,79); else s.fill(INK,220); s.textAlign(s.LEFT,s.CENTER);
+    s.textAlign(s.LEFT,s.TOP); s.text((about?'≈ ':'')+(r*sig/10).toFixed(1)+' cm - '+(same?rLab(ang[0]):Math.min(...ang)+'-'+Math.max(...ang)+'°')+(set?'':' - not set'), bx0, by0+16);   // under the title, clear of the pieces
+    s.fill(INK,120); s.text('RADIUS OF CURVATURE'+(pr<px-1e-6?' - scale '+(pr/px).toFixed(2):' - true scale'), bx0, by0);                                             // below the header lines at the top right
+    s.stroke(on?s.color(246,112,79):s.color(INK,210)); s.strokeWeight(1); s.fill(on?s.color(246,112,79):BG); s.circle(ccx,ccy,on?8:5); HP.push({kind:'rad',sx:ccx,sy:ccy});
+    RG={bedY:sy(c.bed), pr, rmin:c.rmin, rmax:c.rmax}; }
   s.draw=()=>{ s.background(BG); if(!S.BD||!S.HD) return; fit(); const D=S.BD; const headOn=S.sel&&S.sel.type==='head';
     hair(60); s.line(X(0), 30, X(0), H-20);
     // the head (edited), composed onto the first row
@@ -543,6 +600,7 @@ new p5(s=>{
     s.noStroke(); s.fill(INK,120); s.textAlign(s.LEFT,s.TOP); s.text('PLAN', 44, 30); s.text('HEAD SIDE', oxE+2, 30); s.text('ROWS SIDE - true scale', oxE+2, Y(-1.5));
     // handles: rows (rear/edge/tip), the head's plan handles, and its elevation handles (height, eye height)
     HP=[];
+    drawRadius();                                                                    // 11 Dec 2026: the third drawing and its dot
     D.rows.forEach((r,i)=>{ const h=r.handles; const on=S.sel&&S.sel.type==='row'&&i===S.sel.i; const col=on?s.color(246,112,79):(r.small?s.color(246,112,79,160):s.color(INK));
       const pts=[['rear',X(h.rear[0]),Y(h.rear[1])],['edge',X(h.edge[0]),Y(h.edge[1])]]; if(r.row.tip>0.05) pts.push(['tip',X(h.tip[0]),Y(h.tip[1])]);
       for(const [k,sx,sy] of pts){ s.stroke(col); s.strokeWeight(1); s.fill(on?col:BG); s.circle(sx,sy,on?8:5); HP.push({kind:'row',i,k,sx,sy}); }
@@ -658,6 +716,7 @@ new p5(s=>{
   s.mousePressed=()=>{ if(s.mouseX<0||s.mouseY<0||s.mouseX>W||s.mouseY>H) return; const h=nearest(s.mouseX,s.mouseY);
     if(addMode&&!(h&&(h.kind==='fs'||h.kind==='dm'||h.kind==='tx'||h.kind==='gv'))){ const mx=Math.abs((s.mouseX-ox)/px), my=(s.mouseY-oy)/px; if(s.mouseX>oxE-10) return;      // add mode: a click in plan grows a spine there
       S.pending={x:+(mx<1.5?0:mx).toFixed(2), y:+my.toFixed(2)}; S.sel=null; addMode=false; $('addfeature').classList.remove('on'); $('stage').classList.remove('placing'); status('dot placed - choose what grows from it (spine, prong, dome or spikes) in the panel',false); renderContext(false); return; }
+    if(h&&h.kind==='rad'){ S.drag={kind:'rad'}; stage.style.cursor='grabbing'; return; }                        // 11 Dec 2026: the radius of curvature's dot
     if(h&&h.kind==='gv'){ S.sel={type:'groove',j:h.j}; S.drag={kind:'gv',j:h.j,k:h.k}; renderContext(); renderTable(); stage.style.cursor='grabbing'; return; }
     if(h&&h.kind==='tx'){ S.sel={type:'tex',j:h.j}; S.drag={kind:'tx',j:h.j,k:h.k}; renderContext(); renderTable(); stage.style.cursor='grabbing'; return; }
     if(h&&h.kind==='dm'){ const q=(S.spec.domes||[])[h.j]; S.sel={type:'dome',j:h.j}; S.drag={kind:'dm',j:h.j,k:h.k}; renderContext(); renderTable(); stage.style.cursor='grabbing'; return; }
@@ -677,12 +736,14 @@ new p5(s=>{
     else if(h&&h.kind==='head'){ S.sel={type:'head'}; S.headSel=h.k; S.drag={kind:'head',k:h.k,elev:!!h.elev,x0:s.mouseX,y0:s.mouseY,start:headSnapshot(),H0:JSON.parse(JSON.stringify((S.HD&&S.HD.diagram.handles)||{}))}; renderContext(); renderTable(); stage.style.cursor='grabbing'; }
     else { S.sel=null; S.drag=null; renderContext(); renderTable(); } };
   s.doubleClicked=()=>{ const h=nearest(s.mouseX,s.mouseY);
+    if(h&&h.kind==='rad'){ delete S.spec.curl_radius; S.drag=null; radiusChanged(); return; }                   // back to no radius set
     if(h&&h.kind==='gv'){ const q=(S.spec.grooves||[])[h.j]; if(q&&q.pts.length>2){ q.pts.splice(+h.k.slice(4),1); S.drag=null; sendBody(); renderContext(); } return; }
     if(h&&h.kind==='tx'&&h.k.startsWith('tx_p')){ const q=(S.spec.textures||[])[h.j]; if(q&&q.pts.length>2){ q.pts.splice(+h.k.slice(4),1); S.drag=null; sendBody(); renderContext(); } return; }
     if(!h||h.kind!=='hdot') return; const dots=(S.headOutline.dots||[]).slice(); dots.splice(h.j,1);
     if(dots.length) S.headOutline.dots=dots; else delete S.headOutline.dots; S.headSel=null; S.drag=null; sendHead(); };
-  s.mouseReleased=()=>{ if(S.drag){ if(['ax','ph','ts','fs','dm','tx','gv'].includes(S.drag.kind)) sendBody(); S.drag=null; stage.style.cursor='grab'; } };
+  s.mouseReleased=()=>{ if(S.drag){ if(S.drag.kind==='rad') radiusChanged(); if(['ax','ph','ts','fs','dm','tx','gv'].includes(S.drag.kind)) sendBody(); S.drag=null; stage.style.cursor='grab'; } };
   s.mouseDragged=()=>{ if(!S.drag) return;
+    if(S.drag.kind==='rad'){ if(RG) S.spec.curl_radius=+Math.max(RG.rmin,Math.min(RG.rmax,(s.mouseY-RG.bedY)/RG.pr)).toFixed(2); return; }   // the dot's depth under the level piece is the radius
     if(S.drag.kind==='hdot'){ const d=S.drag, pxH=headScale()*px, dots=S.headOutline.dots||[]; const q=dots[d.j]; if(!q) return;
       const cl=v=>Math.max(-1.5,Math.min(1.5,v)); q[1]=+cl(d.d0[0]+d.side*(s.mouseX-d.x0)/pxH).toFixed(5); q[2]=+cl(d.d0[1]+(s.mouseY-d.y0)/pxH).toFixed(5); sendHead(); return; }
     if(S.drag.kind==='row'){ const d=S.drag, st=d.start, i=d.i; const dx=(s.mouseX-d.x0)/px, dy=(s.mouseY-d.y0)/px;
